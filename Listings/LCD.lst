@@ -1,0 +1,241 @@
+C51 COMPILER V9.60.7.0   LCD                                                               07/27/2026 00:02:39 PAGE 1   
+
+
+C51 COMPILER V9.60.7.0, COMPILATION OF MODULE LCD
+OBJECT MODULE PLACED IN .\Objects\LCD.obj
+COMPILER INVOKED BY: C:\Keil_v5\C51\BIN\C51.EXE NUVOTON_LCD_DRIVER\LCD.C OPTIMIZE(8,SPEED) BROWSE DEBUG OBJECTEXTEND PRI
+                    -NT(.\Listings\LCD.lst) TABS(2) OBJECT(.\Objects\LCD.obj)
+
+line level    source
+
+   1          /*----------------------------------------------------------------------------
+   2            LCD.C
+   3          
+   4            Generic bit-banged HD44780-compatible LCD driver, 8-bit mode. R/W is
+   5            assumed tied to GND (write-only, so all timing is delay-based rather than
+   6            busy-flag polling). Board-specific pin map, LCD geometry and MCU clock are
+   7            pulled in via LCD.H -> lcd_userconfig.h; nothing in this file should need
+   8            to change when porting to a new board - edit lcd_userconfig.h instead.
+   9          
+  10            Delay calibration: Nuvoton MS5x parts are a 1T 8051 core, so one NOP takes
+  11            ~1 / LCD_MCU_CLOCK_HZ seconds. Lcd_DelayUs() below turns that into a NOP
+  12            loop sized from LCD_MCU_CLOCK_HZ (see lcd_userconfig.h). The loop has a
+  13            few cycles of overhead per iteration on top of the NOPs themselves, so
+  14            treat the delays as a lower bound, not exact - all HD44780 timings used
+  15            here have generous margin over the datasheet minimums.
+  16          ----------------------------------------------------------------------------*/
+  17          #include "LCD.H"
+  18          #include <intrins.h>
+  19          
+  20          /* ---- function-set command for the configured row count ---------------- */
+  21          #if (LCD_ROWS == 1)
+                  #define LCD_FUNCTION_SET   LCD_CMD_FUNCTION_SET_8BIT_1LINE_5X8
+              #else
+  24              #define LCD_FUNCTION_SET   LCD_CMD_FUNCTION_SET_8BIT_2LINE_5X8
+  25          #endif
+  26          
+  27          /* ---- NOPs per microsecond at the configured clock ----------------------
+  28             Split into a raw numeric macro (usable in #if - the preprocessor cannot
+  29             evaluate a cast like "(unsigned char)...") and a typed constant for use
+  30             in actual C code below. */
+  31          #define LCD_NOPS_PER_US_RAW    (LCD_MCU_CLOCK_HZ / 1000000UL)
+  32          
+  33          #if (LCD_NOPS_PER_US_RAW < 1)
+              #error "LCD_MCU_CLOCK_HZ is too low for the 1us NOP-loop delay to resolve"
+              #endif
+  36          
+  37          #define LCD_NOPS_PER_US    ((unsigned char)LCD_NOPS_PER_US_RAW)
+  38          
+  39          /* ---------------------------------------------------------------------- */
+  40          void Lcd_DelayUs(unsigned int us)
+  41          {
+  42   1          unsigned int i;
+  43   1          unsigned char j;
+  44   1      
+  45   1          for (i = 0; i < us; i++)
+  46   1          {
+  47   2              for (j = 0; j < LCD_NOPS_PER_US_RAW; j++)
+  48   2              {
+  49   3                 
+  50   3              }
+  51   2          }
+  52   1      }
+  53          
+  54          void Lcd_DelayMs(unsigned int ms)
+C51 COMPILER V9.60.7.0   LCD                                                               07/27/2026 00:02:39 PAGE 2   
+
+  55          {
+  56   1          unsigned int i;
+  57   1          for (i = 0; i < ms; i++)
+  58   1          {
+  59   2              Lcd_DelayUs(1000);
+  60   2          }
+  61   1      }
+  62          
+  63          /* ---------------------------------------------------------------------- */
+  64          static void Lcd_WriteNibbleBits(unsigned char value)
+  65          {
+  66   1          LCD_D0 = (bit)(value & 0x01);
+  67   1          LCD_D1 = (bit)((value >> 1) & 0x01);
+  68   1          LCD_D2 = (bit)((value >> 2) & 0x01);
+  69   1          LCD_D3 = (bit)((value >> 3) & 0x01);
+  70   1          LCD_D4 = (bit)((value >> 4) & 0x01);
+  71   1          LCD_D5 = (bit)((value >> 5) & 0x01);
+  72   1          LCD_D6 = (bit)((value >> 6) & 0x01);
+  73   1          LCD_D7 = (bit)((value >> 7) & 0x01);
+  74   1      }
+  75          
+  76          /* Pulse E to latch whatever is currently on RS/D0-D7 */
+  77          static void Lcd_Strobe(void)
+  78          {
+  79   1          LCD_E = 1;
+  80   1          Lcd_DelayUs(1);     /* E pulse width, tW > 230ns */
+  81   1          LCD_E = 0;
+  82   1          Lcd_DelayUs(1);     /* E cycle time margin */
+  83   1      }
+  84          
+  85          static void Lcd_Write(unsigned char value, bit isData)
+  86          {
+  87   1          LCD_RS = isData;
+  88   1          Lcd_WriteNibbleBits(value);
+  89   1          Lcd_Strobe();
+  90   1          Lcd_DelayUs(50);    /* most commands settle within 37-43us */
+  91   1      }
+  92          
+  93          /* ---------------------------------------------------------------------- */
+  94          void Lcd_Command(unsigned char cmd)
+  95          {
+  96   1          Lcd_Write(cmd, 0);
+  97   1          if (cmd == LCD_CMD_CLEAR || cmd == LCD_CMD_HOME)
+  98   1          {
+  99   2              Lcd_DelayMs(2);  /* clear/home need ~1.64ms */
+ 100   2          }
+ 101   1      }
+ 102          
+ 103          void Lcd_Data(unsigned char dat)
+ 104          {
+ 105   1          Lcd_Write(dat, 1);
+ 106   1      }
+ 107          
+ 108          void Lcd_Init(void)
+ 109          {
+ 110   1          P0M1 = 0x00;  P0M2 = 0xFF;   /* P0.0-P0.7 -> push-pull (D0-D7) */
+ 111   1          P1M1 &= ~0x03; P1M2 |= 0x03; /* P1.0, P1.1 -> push-pull (E, RS) */
+ 112   1          P3M1 &= ~0x10; P3M2 |= 0x10; /* P3.4 -> push-pull (backlight) */
+ 113   1          LCD_E   = 0;
+ 114   1          LCD_RS  = 0;
+ 115   1      #ifdef LCD_HAS_BACKLIGHT
+ 116   1          Lcd_Backlight(1);
+C51 COMPILER V9.60.7.0   LCD                                                               07/27/2026 00:02:39 PAGE 3   
+
+ 117   1      #endif
+ 118   1          Lcd_DelayMs(20);    /* wait for LCD Vdd to stabilize (>15ms) */
+ 119   1      
+ 120   1          /* HD44780 power-on init sequence, forced 8-bit (no busy-flag reads) */
+ 121   1          Lcd_WriteNibbleBits(LCD_FUNCTION_SET);
+ 122   1          LCD_RS = 0;
+ 123   1          Lcd_Strobe();
+ 124   1          Lcd_DelayMs(5);
+ 125   1      
+ 126   1          Lcd_WriteNibbleBits(LCD_FUNCTION_SET);
+ 127   1          LCD_RS = 0;
+ 128   1          Lcd_Strobe();
+ 129   1          Lcd_DelayUs(150);
+ 130   1      
+ 131   1          Lcd_WriteNibbleBits(LCD_FUNCTION_SET);
+ 132   1          LCD_RS = 0;
+ 133   1          Lcd_Strobe();
+ 134   1          Lcd_DelayUs(150);
+ 135   1      
+ 136   1          Lcd_Command(LCD_FUNCTION_SET);                          /* 8-bit, row count, 5x8 font */
+ 137   1          Lcd_Command(LCD_CMD_DISPLAY_CTRL(0, 0, 0));             /* display off */
+ 138   1          Lcd_Command(LCD_CMD_CLEAR);                             /* clear display */
+ 139   1          Lcd_Command(LCD_CMD_ENTRY_MODE(1, 0));                  /* increment, no shift */
+ 140   1          Lcd_Command(LCD_CMD_DISPLAY_CTRL(1, 0, 0));             /* display on, cursor off, blink off */
+ 141   1      
+ 142   1      
+ 143   1      }
+ 144          
+ 145          void Lcd_Clear(void)
+ 146          {
+ 147   1          Lcd_Command(LCD_CMD_CLEAR);
+ 148   1      }
+ 149          
+ 150          void Lcd_Home(void)
+ 151          {
+ 152   1          Lcd_Command(LCD_CMD_HOME);
+ 153   1      }
+ 154          
+ 155          void Lcd_Gotoxy(unsigned char col, unsigned char row)
+ 156          {
+ 157   1          unsigned char addr;
+ 158   1      
+ 159   1      #if (LCD_ROWS == 1)
+                  addr = col;
+              #elif (LCD_ROWS == 2)
+ 162   1          addr = (row == 0) ? 0x00 : 0x40;
+ 163   1          addr += col;
+ 164   1      #else /* LCD_ROWS == 4 : HD44780 split-address convention */
+                  switch (row)
+                  {
+                      case 0:  addr = 0x00;               break;
+                      case 1:  addr = 0x40;               break;
+                      case 2:  addr = LCD_COLS;           break;
+                      default: addr = 0x40 + LCD_COLS;    break;
+                  }
+                  addr += col;
+              #endif
+ 174   1      
+ 175   1          Lcd_Command(LCD_CMD_SET_DDRAM_ADDR(addr));
+ 176   1      }
+ 177          
+ 178          void Lcd_PutChar(char c)
+C51 COMPILER V9.60.7.0   LCD                                                               07/27/2026 00:02:39 PAGE 4   
+
+ 179          {
+ 180   1          Lcd_Data((unsigned char)c);
+ 181   1      }
+ 182          
+ 183          void Lcd_Puts(char *str)
+ 184          {
+ 185   1          while (*str)
+ 186   1          {
+ 187   2              Lcd_Data((unsigned char)*str);
+ 188   2              str++;
+ 189   2          }
+ 190   1      }
+ 191          
+ 192          void Lcd_CustomChar(unsigned char slot, unsigned char *c)
+ 193          {
+ 194   1          unsigned char i;
+ 195   1          Lcd_Command(LCD_CMD_SET_CGRAM_ADDR((slot & 0x07) << 3));
+ 196   1          for (i = 0; i < 8; i++)
+ 197   1          {
+ 198   2              Lcd_Data(c[i]);
+ 199   2          }
+ 200   1      }
+ 201          
+ 202          #ifdef LCD_HAS_BACKLIGHT
+ 203          void Lcd_Backlight(bit on)
+ 204          {
+ 205   1      #if LCD_BACKLIGHT_ACTIVE_HIGH
+ 206   1          LCD_BKL = on;
+ 207   1      #else
+                  LCD_BKL = !on;
+              #endif
+ 210   1      }
+ 211          #endif
+
+
+MODULE INFORMATION:   STATIC OVERLAYABLE
+   CODE SIZE        =    391    ----
+   CONSTANT SIZE    =   ----    ----
+   XDATA SIZE       =   ----    ----
+   PDATA SIZE       =   ----    ----
+   DATA SIZE        =   ----       9
+   IDATA SIZE       =   ----    ----
+   BIT SIZE         =   ----       2
+END OF MODULE INFORMATION.
+
+
+C51 COMPILATION COMPLETE.  0 WARNING(S),  0 ERROR(S)

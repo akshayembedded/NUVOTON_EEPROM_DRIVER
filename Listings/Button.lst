@@ -1,0 +1,101 @@
+C51 COMPILER V9.60.7.0   BUTTON                                                            07/27/2026 00:02:39 PAGE 1   
+
+
+C51 COMPILER V9.60.7.0, COMPILATION OF MODULE BUTTON
+OBJECT MODULE PLACED IN .\Objects\Button.obj
+COMPILER INVOKED BY: C:\Keil_v5\C51\BIN\C51.EXE NUVOTON_BUTTON_DRIVER\Button.c OPTIMIZE(8,SPEED) BROWSE DEBUG OBJECTEXTE
+                    -ND PRINT(.\Listings\Button.lst) TABS(2) OBJECT(.\Objects\Button.obj)
+
+line level    source
+
+   1          /*----------------------------------------------------------------------------
+   2            Button.c
+   3          
+   4            Per-button debounce: a button's debounced state only flips once its raw
+   5            reading has been stable and different from the current debounced state
+   6            for BUTTON_DEBOUNCE_POLLS consecutive polls.
+   7          ----------------------------------------------------------------------------*/
+   8          #include "Button.H"
+   9          
+  10          static unsigned char debouncedState;
+  11          static unsigned char pressEdgeFlags;
+  12          static unsigned char debounceCount[BUTTON_COUNT];
+  13          
+  14          void Button_Init(void)
+  15          {
+  16   1          unsigned char i;
+  17   1      
+  18   1          BUTTON_CONFIGURE_PINS();
+  19   1      
+  20   1          debouncedState = 0;
+  21   1          pressEdgeFlags = 0;
+  22   1      
+  23   1          for (i = 0; i < BUTTON_COUNT; i++)
+  24   1          {
+  25   2              debounceCount[i] = 0;
+  26   2          }
+  27   1      }
+  28          
+  29          void Button_Poll(void)
+  30          {
+  31   1          unsigned char raw = BUTTON_READ_RAW();
+  32   1          unsigned char i;
+  33   1          unsigned char mask = 0x01;
+  34   1      
+  35   1          for (i = 0; i < BUTTON_COUNT; i++)
+  36   1          {
+  37   2              bit rawDown = (bit)((raw & mask) != 0);
+  38   2              bit curDown = (bit)((debouncedState & mask) != 0);
+  39   2      
+  40   2              if (rawDown == curDown)
+  41   2              {
+  42   3                  debounceCount[i] = 0;
+  43   3              }
+  44   2              else if (++debounceCount[i] >= BUTTON_DEBOUNCE_POLLS)
+  45   2              {
+  46   3                  debounceCount[i] = 0;
+  47   3      
+  48   3                  if (rawDown)
+  49   3                  {
+  50   4                      debouncedState |= mask;
+  51   4                      pressEdgeFlags |= mask;
+  52   4                  }
+  53   3                  else
+  54   3                  {
+C51 COMPILER V9.60.7.0   BUTTON                                                            07/27/2026 00:02:39 PAGE 2   
+
+  55   4                      debouncedState &= (unsigned char)~mask;
+  56   4                  }
+  57   3              }
+  58   2      
+  59   2              mask <<= 1;
+  60   2          }
+  61   1      }
+  62          
+  63          bit Button_IsDown(unsigned char idx)
+  64          {
+  65   1          return (bit)((debouncedState & (unsigned char)(1 << idx)) != 0);
+  66   1      }
+  67          
+  68          bit Button_WasPressed(unsigned char idx)
+  69          {
+  70   1          unsigned char mask = (unsigned char)(1 << idx);
+  71   1          bit p = (bit)((pressEdgeFlags & mask) != 0);
+  72   1      
+  73   1          pressEdgeFlags &= (unsigned char)~mask;
+  74   1          return p;
+  75   1      }
+
+
+MODULE INFORMATION:   STATIC OVERLAYABLE
+   CODE SIZE        =    188    ----
+   CONSTANT SIZE    =   ----    ----
+   XDATA SIZE       =   ----    ----
+   PDATA SIZE       =   ----    ----
+   DATA SIZE        =      5    ----
+   IDATA SIZE       =   ----    ----
+   BIT SIZE         =   ----       3
+END OF MODULE INFORMATION.
+
+
+C51 COMPILATION COMPLETE.  0 WARNING(S),  0 ERROR(S)

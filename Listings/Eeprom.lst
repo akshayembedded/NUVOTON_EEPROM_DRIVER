@@ -1,0 +1,185 @@
+C51 COMPILER V9.60.7.0   EEPROM                                                            07/27/2026 00:02:39 PAGE 1   
+
+
+C51 COMPILER V9.60.7.0, COMPILATION OF MODULE EEPROM
+OBJECT MODULE PLACED IN .\Objects\Eeprom.obj
+COMPILER INVOKED BY: C:\Keil_v5\C51\BIN\C51.EXE NUVOTON_EEPROM_DRIVER\Eeprom.c OPTIMIZE(8,SPEED) BROWSE DEBUG OBJECTEXTE
+                    -ND PRINT(.\Listings\Eeprom.lst) TABS(2) OBJECT(.\Objects\Eeprom.obj)
+
+line level    source
+
+   1          /*----------------------------------------------------------------------------
+   2            Eeprom.c
+   3          
+   4            IAP-based Data Flash read/write. The TA (Timed Access) unlock sequence,
+   5            CHPCON.IAPEN, IAPUEN.APUEN, IAPTRG.IAPGO and the page-erase/byte-program
+   6            command codes below follow Nuvoton's own MS51 IAP sample driver.
+   7          ----------------------------------------------------------------------------*/
+   8          #include "Eeprom.H"
+   9          
+  10          #define IAP_CMD_BYTE_PROGRAM   0x21
+  11          #define IAP_CMD_PAGE_ERASE     0x22
+  12          
+  13          static unsigned char xdata eeprom_page_buf[EEPROM_PAGE_SIZE];
+  14          
+  15          /* Unlock and enable IAP on Data Flash/APROM. Every write to a
+  16             TA-protected register must happen within a few cycles of the 0xAA/0x55
+  17             sequence, with interrupts held off so nothing else lands in between. */
+  18          static void Eeprom_EnableIAP(void)
+  19          {
+  20   1          bit savedEA;
+  21   1      
+  22   1          SFRS = 0;
+  23   1          savedEA = EA;
+  24   1          EA = 0;
+  25   1          TA = 0xAA;
+  26   1          TA = 0x55;
+  27   1          CHPCON |= 0x01;         /* CHPCON.IAPEN */
+  28   1          EA = savedEA;
+  29   1      
+  30   1          savedEA = EA;
+  31   1          EA = 0;
+  32   1          TA = 0xAA;
+  33   1          TA = 0x55;
+  34   1          IAPUEN |= 0x01;         /* IAPUEN.APUEN */
+  35   1          EA = savedEA;
+  36   1      }
+  37          
+  38          static void Eeprom_DisableIAP(void)
+  39          {
+  40   1          bit savedEA;
+  41   1      
+  42   1          savedEA = EA;
+  43   1          EA = 0;
+  44   1          TA = 0xAA;
+  45   1          TA = 0x55;
+  46   1          IAPUEN &= 0xFE;
+  47   1          EA = savedEA;
+  48   1      
+  49   1          SFRS = 0;
+  50   1          savedEA = EA;
+  51   1          EA = 0;
+  52   1          TA = 0xAA;
+  53   1          TA = 0x55;
+  54   1          CHPCON &= 0xFE;
+C51 COMPILER V9.60.7.0   EEPROM                                                            07/27/2026 00:02:39 PAGE 2   
+
+  55   1          EA = savedEA;
+  56   1      }
+  57          
+  58          static void Eeprom_IAPTrigger(void)
+  59          {
+  60   1          bit savedEA;
+  61   1      
+  62   1          SFRS = 0;
+  63   1          savedEA = EA;
+  64   1          EA = 0;
+  65   1          TA = 0xAA;
+  66   1          TA = 0x55;
+  67   1          IAPTRG |= 0x01;         /* IAPTRG.IAPGO - blocks until the operation completes */
+  68   1          EA = savedEA;
+  69   1      }
+  70          
+  71          /* Erase+rewrite the single page containing addr with pDat merged in at the
+  72             right offset, preserving the rest of the page. Returns the number of
+  73             bytes actually written (<= len, clipped to not cross a page boundary) so
+  74             the caller can loop for multi-page writes. */
+  75          static unsigned char Eeprom_WriteOnePage(unsigned int addr, const unsigned char *pDat, unsigned char len)
+  76          {
+  77   1          unsigned char i, offset, roomInPage;
+  78   1          unsigned char code *pCode;
+  79   1          unsigned int pageBase;
+  80   1      
+  81   1          offset = (unsigned char)(addr & (EEPROM_PAGE_SIZE - 1));
+  82   1          roomInPage = (unsigned char)(EEPROM_PAGE_SIZE - offset);
+  83   1      
+  84   1          if (len > roomInPage)
+  85   1          {
+  86   2              len = roomInPage;
+  87   2          }
+  88   1      
+  89   1          pageBase = addr & ~(unsigned int)(EEPROM_PAGE_SIZE - 1);
+  90   1          pCode = (unsigned char code *)pageBase;
+  91   1      
+  92   1          for (i = 0; i < EEPROM_PAGE_SIZE; i++)
+  93   1          {
+  94   2              eeprom_page_buf[i] = pCode[i];
+  95   2          }
+  96   1      
+  97   1          for (i = 0; i < len; i++)
+  98   1          {
+  99   2              eeprom_page_buf[offset + i] = pDat[i];
+ 100   2          }
+ 101   1      
+ 102   1          Eeprom_EnableIAP();
+ 103   1      
+ 104   1          IAPAL = (unsigned char)(pageBase & 0xFF);
+ 105   1          IAPAH = (unsigned char)(pageBase >> 8);
+ 106   1          IAPFD = 0xFF;
+ 107   1          IAPCN = IAP_CMD_PAGE_ERASE;
+ 108   1          Eeprom_IAPTrigger();
+ 109   1      
+ 110   1          IAPCN = IAP_CMD_BYTE_PROGRAM;
+ 111   1      
+ 112   1          for (i = 0; i < EEPROM_PAGE_SIZE; i++)
+ 113   1          {
+ 114   2              IAPAL = (unsigned char)((pageBase + i) & 0xFF);
+ 115   2              IAPAH = (unsigned char)((pageBase + i) >> 8);
+ 116   2              IAPFD = eeprom_page_buf[i];
+C51 COMPILER V9.60.7.0   EEPROM                                                            07/27/2026 00:02:39 PAGE 3   
+
+ 117   2              Eeprom_IAPTrigger();
+ 118   2          }
+ 119   1      
+ 120   1          Eeprom_DisableIAP();
+ 121   1      
+ 122   1          return len;
+ 123   1      }
+ 124          
+ 125          /* ---------------------------------------------------------------------- */
+ 126          void Eeprom_ReadBlock(unsigned int addr, unsigned char *pDat, unsigned char len)
+ 127          {
+ 128   1          unsigned char i;
+ 129   1          unsigned char code *pCode = (unsigned char code *)(EEPROM_BASE_ADDR + addr);
+ 130   1      
+ 131   1          for (i = 0; i < len; i++)
+ 132   1          {
+ 133   2              pDat[i] = pCode[i];
+ 134   2          }
+ 135   1      }
+ 136          
+ 137          bit Eeprom_WriteBlock(unsigned int addr, unsigned char *pDat, unsigned char len)
+ 138          {
+ 139   1          unsigned int absAddr = EEPROM_BASE_ADDR + addr;
+ 140   1          unsigned char written;
+ 141   1      
+ 142   1          while (len > 0)
+ 143   1          {
+ 144   2              written = Eeprom_WriteOnePage(absAddr, pDat, len);
+ 145   2      
+ 146   2              if (written == 0)      /* should not happen; avoids ever looping forever */
+ 147   2              {
+ 148   3                  return 0;
+ 149   3              }
+ 150   2      
+ 151   2              absAddr += written;
+ 152   2              pDat    += written;
+ 153   2              len     -= written;
+ 154   2          }
+ 155   1      
+ 156   1          return 1;
+ 157   1      }
+
+
+MODULE INFORMATION:   STATIC OVERLAYABLE
+   CODE SIZE        =    424    ----
+   CONSTANT SIZE    =   ----    ----
+   XDATA SIZE       =    128    ----
+   PDATA SIZE       =   ----    ----
+   DATA SIZE        =   ----      24
+   IDATA SIZE       =   ----    ----
+   BIT SIZE         =   ----       3
+END OF MODULE INFORMATION.
+
+
+C51 COMPILATION COMPLETE.  0 WARNING(S),  0 ERROR(S)

@@ -1,0 +1,94 @@
+C51 COMPILER V9.60.7.0   TDA7419                                                           07/27/2026 00:02:39 PAGE 1   
+
+
+C51 COMPILER V9.60.7.0, COMPILATION OF MODULE TDA7419
+OBJECT MODULE PLACED IN .\Objects\Tda7419.obj
+COMPILER INVOKED BY: C:\Keil_v5\C51\BIN\C51.EXE NUVOTON_TDA7419_DRIVER\Tda7419.c OPTIMIZE(8,SPEED) BROWSE DEBUG OBJECTEX
+                    -TEND PRINT(.\Listings\Tda7419.lst) TABS(2) OBJECT(.\Objects\Tda7419.obj)
+
+line level    source
+
+   1          /*----------------------------------------------------------------------------
+   2            Tda7419.c
+   3          
+   4            Every field setter is a read-modify-write against the live register so
+   5            bits this driver isn't confidently mapping (reserved fields, adjacent
+   6            functions packed into the same byte) are preserved rather than clobbered.
+   7          ----------------------------------------------------------------------------*/
+   8          #include "Tda7419.H"
+   9          
+  10          bit Tda7419_WriteReg(unsigned char reg, unsigned char val)
+  11          {
+  12   1          return I2C_WriteReg(TDA7419_I2C_ADDR, reg, val);
+  13   1      }
+  14          
+  15          bit Tda7419_ReadReg(unsigned char reg, unsigned char *val)
+  16          {
+  17   1          return I2C_ReadBlock(TDA7419_I2C_ADDR, reg, val, 1);
+  18   1      }
+  19          
+  20          static bit Tda7419_UpdateField(unsigned char reg, unsigned char mask, unsigned char value)
+  21          {
+  22   1          unsigned char cur;
+  23   1      
+  24   1          if (!Tda7419_ReadReg(reg, &cur))
+  25   1          {
+  26   2              return 0;
+  27   2          }
+  28   1      
+  29   1          cur = (unsigned char)((cur & ~mask) | (value & mask));
+  30   1          return Tda7419_WriteReg(reg, cur);
+  31   1      }
+  32          
+  33          void Tda7419_Init(void)
+  34          {
+  35   1          /* mute immediately on power-up to avoid a startup pop before the
+  36   1             caller has set a real source/volume */
+  37   1          Tda7419_SetMute(1);
+  38   1      }
+  39          
+  40          bit Tda7419_SetInput(unsigned char sourceCode3bit)
+  41          {
+  42   1          return Tda7419_UpdateField(TDA7419_REG_MAIN_SRC, 0x07, sourceCode3bit);
+  43   1      }
+  44          
+  45          bit Tda7419_SetMute(bit mute)
+  46          {
+  47   1          return Tda7419_UpdateField(TDA7419_REG_MUTE_CLK, 0x01, (unsigned char)(mute ? 0x01 : 0x00));
+  48   1      }
+  49          
+  50          bit Tda7419_SetVolumeRaw(unsigned char code7bit)
+  51          {
+  52   1          return Tda7419_UpdateField(TDA7419_REG_VOLUME, 0x7F, code7bit);
+  53   1      }
+  54          
+C51 COMPILER V9.60.7.0   TDA7419                                                           07/27/2026 00:02:39 PAGE 2   
+
+  55          bit Tda7419_SetBassRaw(unsigned char code5bit)
+  56          {
+  57   1          return Tda7419_UpdateField(TDA7419_REG_BASS, 0x1F, code5bit);
+  58   1      }
+  59          
+  60          bit Tda7419_SetMidRaw(unsigned char code5bit)
+  61          {
+  62   1          return Tda7419_UpdateField(TDA7419_REG_MIDDLE, 0x1F, code5bit);
+  63   1      }
+  64          
+  65          bit Tda7419_SetTrebleRaw(unsigned char code5bit)
+  66          {
+  67   1          return Tda7419_UpdateField(TDA7419_REG_TREBLE, 0x1F, code5bit);
+  68   1      }
+
+
+MODULE INFORMATION:   STATIC OVERLAYABLE
+   CODE SIZE        =    123    ----
+   CONSTANT SIZE    =   ----    ----
+   XDATA SIZE       =   ----    ----
+   PDATA SIZE       =   ----    ----
+   DATA SIZE        =   ----       4
+   IDATA SIZE       =   ----    ----
+   BIT SIZE         =   ----       1
+END OF MODULE INFORMATION.
+
+
+C51 COMPILATION COMPLETE.  0 WARNING(S),  0 ERROR(S)

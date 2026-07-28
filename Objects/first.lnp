@@ -1,3 +1,10 @@
-".\Objects\STARTUP.obj" 
+".\Objects\main.obj",
+".\Objects\STARTUP.obj",
+".\Objects\LCD.obj",
+".\Objects\I2C.obj",
+".\Objects\Eeprom.obj",
+".\Objects\Encoder.obj",
+".\Objects\Button.obj",
+".\Objects\Tda7419.obj" 
 TO ".\Objects\first" 
 PRINT(".\Listings\first.m51") RAMSIZE(256) 
