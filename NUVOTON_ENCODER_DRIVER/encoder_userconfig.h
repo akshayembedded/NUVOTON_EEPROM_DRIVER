@@ -22,15 +22,20 @@ sbit ENC_B  = P1^7;
 sbit ENC_SW = P2^1;   /* doubles as the "MENU" button in the UI */
 #define ENCODER_BUTTON_ACTIVE_LOW   1   /* 1 = switch pulls the pin low when pressed */
 
-/* Board has external pull-ups on ENC_A/ENC_B/ENC_SW, so pins are set to
-   input-only (floating, no internal pull-up) instead of the MS51's default
-   quasi-bidirectional mode. Called once from Encoder_Init(). */
+/* Board has external pull-ups on ENC_A/ENC_B, kept as input-only
+   (floating, no internal pull-up) for those two. ENC_SW turned out to be
+   electrically coupled to BTN_DOWN through the external pull-up wiring
+   (confirmed on hardware: releasing BTN_DOWN made ENC_SW's pin read as
+   pressed even though they're on fully independent debounce logic in
+   software) - switched to the MS51's quasi-bidirectional mode instead,
+   which enables an internal pull-up, so ENC_SW no longer depends on that
+   external network at all. Called once from Encoder_Init(). */
 #ifdef ENCODER_HAS_BUTTON
 #define ENCODER_CONFIGURE_PINS() \
     do { \
-        P3M1 |= 0x01; P3M2 &= ~0x01;   /* ENC_A  P3.0 -> input-only */ \
-        P1M1 |= 0x80; P1M2 &= ~0x80;   /* ENC_B  P1.7 -> input-only */ \
-        P2M1 |= 0x02; P2M2 &= ~0x02;   /* ENC_SW P2.1 -> input-only */ \
+        P3M1 |= 0x01; P3M2 &= ~0x01;    /* ENC_A  P3.0 -> input-only */ \
+        P1M1 |= 0x80; P1M2 &= ~0x80;    /* ENC_B  P1.7 -> input-only */ \
+        P2M1 &= ~0x02; P2M2 &= ~0x02;   /* ENC_SW P2.1 -> quasi-bidirectional (internal pull-up) */ \
     } while (0)
 #else
 #define ENCODER_CONFIGURE_PINS() \

@@ -23,13 +23,17 @@ sbit BTN_SCR  = P1^5;
 #define BUTTON_IDX_DOWN   1
 #define BUTTON_IDX_SCR    2
 
-/* Board has external pull-ups on all three buttons, so pins are set to
-   input-only (floating, no internal pull-up) instead of the MS51's default
-   quasi-bidirectional mode. Called once from Button_Init(). */
+/* Board has external pull-ups on all three buttons, but BTN_DOWN turned
+   out to be electrically coupled to ENC_SW through that external pull-up
+   wiring (confirmed on hardware). Switched all three buttons to the
+   MS51's quasi-bidirectional mode instead of input-only, which enables
+   an internal pull-up per pin - each button now has its own guaranteed
+   path to VCC independent of the external network. Called once from
+   Button_Init(). */
 #define BUTTON_CONFIGURE_PINS() \
     do { \
-        P1M1 |= 0x20; P1M2 &= ~0x20;   /* BTN_SCR  P1.5 -> input-only */ \
-        P2M1 |= 0x24; P2M2 &= ~0x24;   /* BTN_UP P2.5, BTN_DOWN P2.2 -> input-only */ \
+        P1M1 &= ~0x20; P1M2 &= ~0x20;   /* BTN_SCR  P1.5 -> quasi-bidirectional (internal pull-up) */ \
+        P2M1 &= ~0x24; P2M2 &= ~0x24;   /* BTN_UP P2.5, BTN_DOWN P2.2 -> quasi-bidirectional (internal pull-up) */ \
     } while (0)
 
 #define BUTTON_COUNT        3     /* must match the number of BTN_x pins below */

@@ -125,6 +125,7 @@ bit I2C_WriteReg(unsigned char devAddr7, unsigned char reg, unsigned char dat)
     return ok;
 }
 
+#ifdef I2C_ENABLE_BLOCK_WRITE
 bit I2C_WriteBlock(unsigned char devAddr7, unsigned char startReg, unsigned char *pDat, unsigned char len)
 {
     unsigned char i;
@@ -153,6 +154,7 @@ bit I2C_WriteBlock(unsigned char devAddr7, unsigned char startReg, unsigned char
     I2C_Stop();
     return ok;
 }
+#endif /* I2C_ENABLE_BLOCK_WRITE */
 
 bit I2C_ReadBlock(unsigned char devAddr7, unsigned char startReg, unsigned char *pDat, unsigned char len)
 {
@@ -185,6 +187,7 @@ bit I2C_ReadBlock(unsigned char devAddr7, unsigned char startReg, unsigned char 
     return ok;
 }
 
+#ifdef I2C_ENABLE_SCAN_BUS
 unsigned char I2C_ScanBus(unsigned char *foundAddrs, unsigned char maxFound)
 {
     unsigned char addr;
@@ -206,3 +209,4 @@ unsigned char I2C_ScanBus(unsigned char *foundAddrs, unsigned char maxFound)
 
     return count;
 }
+#endif /* I2C_ENABLE_SCAN_BUS */
