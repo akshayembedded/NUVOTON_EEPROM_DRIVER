@@ -1,9 +1,11 @@
 /*----------------------------------------------------------------------------
   Encoder.h
 
-  Generic *polled* quadrature rotary encoder driver (no external
-  interrupts - Encoder_Poll() must be called on a regular tick from the
-  main loop). Board-specific pins live in encoder_userconfig.h.
+  Generic quadrature rotary encoder driver. Sampling is self-driven: once
+  Encoder_Init() runs, an internal Timer0 interrupt (see
+  ENCODER_TIMER_RELOAD in encoder_userconfig.h) samples A/B (and the
+  button, if present) on a fixed schedule - the caller does not poll it.
+  Board-specific pins live in encoder_userconfig.h.
 ----------------------------------------------------------------------------*/
 #ifndef __ENCODER_H__
 #define __ENCODER_H__
@@ -11,10 +13,6 @@
 #include "encoder_userconfig.h"
 
 void Encoder_Init(void);
-
-/* Call on a regular tick (e.g. every 1-2ms) - samples A/B (and the button,
-   if present) once and updates internal state. */
-void Encoder_Poll(void);
 
 /* Returns net steps (+/-) accumulated since the last call, then resets the
    accumulator to 0. */

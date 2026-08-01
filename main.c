@@ -387,7 +387,8 @@ void main(void)
 
     while (1)
     {
-        Encoder_Poll();
+        /* Encoder sampling runs on its own Timer0 interrupt now (see
+           Encoder.H) - only Button_Poll() needs a main-loop tick. */
         Button_Poll();
 
         if (Button_WasPressed(BUTTON_IDX_SCR))

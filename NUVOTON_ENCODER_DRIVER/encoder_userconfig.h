@@ -45,11 +45,35 @@ sbit ENC_SW = P2^1;   /* doubles as the "MENU" button in the UI */
     } while (0)
 #endif
 
-/* Encoder_Poll() must be called on a regular tick (e.g. every 1-2ms) from
-   the main loop - this is a *polled* driver by design (no external
-   interrupts used, matching this board's wiring). The debounce window
-   below is in units of Encoder_Poll() calls, not milliseconds. */
+/* Sampling ENC_A/ENC_B from the main loop (once per iteration) turned out
+   to be inconsistent: whenever an adjustment redraws the LCD or writes to
+   the TDA7419 over I2C, that iteration runs long, so several real
+   quadrature transitions can pass unsampled (undercounting - takes extra
+   clicks to register a step) while quiet stretches poll tightly enough to
+   pick up A/B contact bounce (overcounting - a step registers early). To
+   get a fixed, jitter-free sample rate regardless of what the main loop is
+   doing, Encoder_Init() instead sets up Timer0 to fire an interrupt every
+   ENCODER_POLL_PERIOD_MS and samples A/B (and ENC_SW) from that ISR - see
+   ENCODER_TIMER_RELOAD below. The debounce window below is in units of
+   those timer ticks, not main-loop iterations. */
 #define ENCODER_BUTTON_DEBOUNCE_POLLS   4
+
+/* ---------------------------------------------------------------------------
+   Timer0-driven sampling rate
+   Assumes Timer0 is left in its power-on-reset clock mode (CKCON.T0M = 0,
+   the standard 8051-compatible Fsys/12 divide) rather than switched to this
+   1T core's faster 1T timer mode - confirm against the MS51PC0AE datasheet's
+   Timer chapter if CKCON is ever touched elsewhere in this project, since
+   that would change the reload value below.
+   ENCODER_MCU_CLOCK_HZ must match this board's Fsys (same value as
+   LCD_MCU_CLOCK_HZ in lcd_userconfig.h - kept separate so this driver
+   doesn't depend on the LCD driver's config).
+----------------------------------------------------------------------------*/
+#define ENCODER_MCU_CLOCK_HZ      24000000UL
+#define ENCODER_POLL_PERIOD_MS    1
+
+#define ENCODER_TIMER_RELOAD \
+    ((unsigned int)(65536UL - ((ENCODER_MCU_CLOCK_HZ / 12UL / 1000UL) * ENCODER_POLL_PERIOD_MS)))
 
 /* This is a standard mechanical detent encoder: one physical click walks
    the quadrature state through a full A/B cycle, i.e. 4 counts from
