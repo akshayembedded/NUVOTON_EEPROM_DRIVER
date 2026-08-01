@@ -63,6 +63,49 @@ static unsigned char VolumeUserToRaw(unsigned char userVol)
     return (unsigned char)(96 - userVol);        /* 0..79  -> code 96..17 (MUTE..-1dB)    */
 }
 
+/* ---- Same "raw code isn't monotonic" issue as Volume above, but for the
+   BASS/MIDDLE/TREBLE tone controls' sign+magnitude encoding (Tda7419.h:
+   codes 0-15 = 0..-15dB cut, code 16 = 0dB, codes 17-31 = +1..+15dB
+   boost). Turning the knob "up" (incrementing the raw code) while in the
+   cut region actually made the cut deeper, not shallower, and crossing
+   from code 15 to 16 jumped from -15dB straight to 0dB in a single
+   detent instead of stepping by 1dB - exactly the discontinuity
+   VolumeUserToRaw() exists to hide for Volume, just unhandled here.
+   ToneUserToRaw() applies the same fix: a monotonic 0..30 user scale
+   (0=-15dB, 15=0dB, 30=+15dB) that "higher = louder" holds across the
+   whole range, with dB = user-15 directly (no jump at the midpoint,
+   since 15 and 16 both land on legitimate, adjacent dB values). */
+#define TONE_USER_MIN       0
+#define TONE_USER_MAX       30
+#define TONE_USER_DEFAULT   15   /* 0dB flat */
+
+static unsigned char ToneUserToRaw(unsigned char user)
+{
+    if (user <= 15)
+    {
+        return (unsigned char)(15 - user);   /* 0..15  -> code 15..0  (-15..0dB cut)   */
+    }
+    return (unsigned char)(user + 1);         /* 16..30 -> code 17..31 (+1..+15dB boost) */
+}
+
+/* ---- MIXING_GAIN's Gain/HPF effect field (Tda7419.h bits 4-7) has its own
+   non-monotonic quirk: codes 0-9 climb 4dB->22dB in 2dB steps, but codes
+   10-15 are all redundant encodings of "0dB/off" - so code 9 (22dB) to
+   code 10 (0dB) is a cliff, not a step, exactly like the tone controls'
+   discontinuity above. User scale: 0 = Off, 1..10 = 4..22dB. */
+#define EFFECT_USER_MIN       0
+#define EFFECT_USER_MAX       10
+#define EFFECT_USER_DEFAULT   0   /* Off */
+
+static unsigned char EffectGainUserToRaw(unsigned char user)
+{
+    if (user == 0)
+    {
+        return 10;   /* Off/0dB - any of codes 10-15 would do; 10 is as good as any */
+    }
+    return (unsigned char)(user - 1);   /* 1..10 -> code 0..9 (4..22dB) */
+}
+
 static unsigned char volume = VOLUME_DEFAULT;
 
 /* ---- Screens ------------------------------------------------------------
@@ -89,26 +132,34 @@ static unsigned int volumeDisplayTicks = 0;
    at the moment the threshold is crossed, so nothing fires twice. */
 #define LONG_PRESS_TICKS   400
 
+/* Menu screen auto-exits back to Music after this many ticks of no
+   activity (no rotation, no BTN_UP/DOWN, no ENC_SW press) - same idea as
+   a car head unit dropping back to the home screen if you wander into
+   settings and walk away. Reset on every menu interaction; counted only
+   while actually in the menu. ~10s at ~2ms/tick. */
+#define MENU_TIMEOUT_TICKS   5000
+
 /* BTN_UP/BTN_DOWN hold-to-repeat: holding either one for
    BUTTON_HOLD_THRESHOLD_TICKS starts auto-repeating the adjustment for as
    long as it stays held, instead of requiring a tap per step. The repeat
    rate ramps from slow to fast the longer it's held (like scrolling a
    long list by holding a key rather than tapping it repeatedly). Ticks
    are the same ~2ms main-loop unit as LONG_PRESS_TICKS above. */
-#define BUTTON_HOLD_THRESHOLD_TICKS       1000   /* ~2.0s before auto-repeat starts */
-#define BUTTON_REPEAT_TICKS_SLOW            75   /* ~150ms/step - first ~1s of repeating */
-#define BUTTON_REPEAT_TICKS_MEDIUM          35   /* ~70ms/step - next ~2s */
-#define BUTTON_REPEAT_TICKS_FAST            12   /* ~24ms/step - after that */
+   
+#define BUTTON_HOLD_THRESHOLD_TICKS       25   /* ~2.0s before auto-repeat starts */
+#define BUTTON_REPEAT_TICKS_SLOW            20   /* ~150ms/step - first ~1s of repeating */
+#define BUTTON_REPEAT_TICKS_MEDIUM          15   /* ~70ms/step - next ~2s */
+#define BUTTON_REPEAT_TICKS_FAST            8   /* ~24ms/step - after that */
 #define BUTTON_REPEAT_RAMP_MEDIUM_TICKS   (BUTTON_HOLD_THRESHOLD_TICKS + 500)    /* ~1s into repeating */
 #define BUTTON_REPEAT_RAMP_FAST_TICKS     (BUTTON_HOLD_THRESHOLD_TICKS + 1500)   /* ~3s into repeating */
 
-/* ---- TEMPORARY DEBUG: shows the last input event the firmware actually
-   detected, in the top-right corner of the header row (row 0, col 15) -
-   'U'=BTN_UP edge, 'D'=BTN_DOWN edge, 'R'=encoder rotation, 'C'=BTN_SCR,
-   'S'=ENC_SW short press, 'L'=ENC_SW long press. Lets us see directly
-   which physical input is actually firing instead of inferring it from
-   on-screen behavior. Remove once the up/down-sometimes-changes-mode
-   issue is diagnosed. */
+/* ---- TEMPORARY DEBUG (disabled): shows the last input event the firmware
+   actually detected, in the top-right corner of the header row (row 0,
+   col 15) - 'U'=BTN_UP edge, 'D'=BTN_DOWN edge, 'R'=encoder rotation,
+   'C'=BTN_SCR, 'S'=ENC_SW short press, 'L'=ENC_SW long press, 'T'=menu
+   timeout. Commented out rather than removed - uncomment this block plus
+   every "lastEvent = '_'; ShowLastEvent();" pair below to bring it back. */
+#if 0
 static char lastEvent = '-';
 
 static void ShowLastEvent(void)
@@ -116,6 +167,7 @@ static void ShowLastEvent(void)
     Lcd_Gotoxy(15, 0);
     Lcd_PutChar(lastEvent);
 }
+#endif
 
 /* Row 0 is a static header; row 1 is the only row either screen redraws into. */
 static void ShowHeader(void)
@@ -198,15 +250,6 @@ static int VolumeRawToDb(unsigned char raw)   /* VOLUME-format field, 0-127 - sh
         return 16 - (int)raw;      /* -1..-79dB */
     }
     return 0;                      /* 96-127 = MUTE - caller checks this separately */
-}
-
-static int ToneRawToDb(unsigned char raw)     /* BASS/MIDDLE/TREBLE field, 0-31 */
-{
-    if (raw <= 15)
-    {
-        return -(int)raw;          /* 0..-15dB */
-    }
-    return (int)raw - 16;          /* 0..+15dB */
 }
 
 static int LoudnessRawToDb(unsigned char raw) /* LOUDNESS field, 0-15 */
@@ -328,34 +371,47 @@ static void ShowFromTable(unsigned char val, char * const *table)
 }
 
 static void ShowOnOff(unsigned char val)      { Lcd_Puts(val ? "On" : "Off"); }
-static void ShowToneDb(unsigned char val)     { Lcd_PutInt(ToneRawToDb(val)); Lcd_Puts("dB"); }
+
+/* val here is the monotonic USER scale (see ToneUserToRaw() above), not
+   the raw TDA7419 code - dB = user-15 directly, no need to go through
+   the raw code's sign+magnitude shape at all for display. */
+static void ShowToneDb(unsigned char val)     { Lcd_PutInt((int)val - 15); Lcd_Puts("dB"); }
+
 static void ShowLoudnessDb(unsigned char val) { Lcd_PutInt(LoudnessRawToDb(val)); Lcd_Puts("dB"); }
 
-static void ShowLevelDb(unsigned char val)    /* VOLUME-format fields: dB, or MUTE for codes 96-127 */
+static void ShowLevelDb(unsigned char val)    /* val is the monotonic USER scale (see VolumeUserToRaw()) - convert to the raw code before interpreting it, same as ShowMusicScreen()'s Vol display */
 {
-    if (val >= 96)
+    unsigned char raw = VolumeUserToRaw(val);
+
+    if (raw >= 96)
     {
         Lcd_Puts("MUTE");
     }
     else
     {
-        Lcd_PutInt(VolumeRawToDb(val));
+        Lcd_PutInt(VolumeRawToDb(raw));
         Lcd_Puts("dB");
     }
 }
 
-static void ShowPositiveGain(unsigned char val)  /* 0-15 -> 0..+15dB, boost-only fields (input gains) */
+static void ShowPositiveGain(unsigned char val)  /* 0-15 -> 0..+15dB, boost-only fields (input gains) - already monotonic raw, no remapping needed */
 {
     Lcd_PutChar('+');
     Lcd_PutUint(val);
     Lcd_Puts("dB");
 }
 
-static void ShowEffectGain(unsigned char val)   /* MIXING_GAIN's Gain/HPF field: 0-9 -> 4..22dB in 2dB steps, 10-15 -> 0dB */
+static void ShowEffectGain(unsigned char val)   /* val is the monotonic USER scale (see EffectGainUserToRaw() above): 0=Off, 1..10=4..22dB */
 {
-    int db = (val <= 9) ? (int)(4 + 2 * val) : 0;
-    Lcd_PutInt(db);
-    Lcd_Puts("dB");
+    if (val == 0)
+    {
+        Lcd_Puts("Off");
+    }
+    else
+    {
+        Lcd_PutInt((int)(2 * val + 2));
+        Lcd_Puts("dB");
+    }
 }
 
 static void ShowPlainNumber(unsigned char val) { Lcd_PutUint(val); }
@@ -402,6 +458,24 @@ static bit ApplyTestMux(unsigned char mux)
     return Tda7419_SetTestMode(settingValue[MENU_IDX_TEST_ENABLE], mux);
 }
 
+/* Bass/Mid/Treble and the six VOLUME-format level controls store the
+   monotonic USER scale in settingValue[] (see ToneUserToRaw()/
+   VolumeUserToRaw() above), not the chip's raw code - these wrappers
+   convert before handing off to the actual driver setter, the same way
+   AdjustVolume() already does for the Music-screen Volume control. */
+static bit ApplyBass(unsigned char user)    { return Tda7419_SetBassRaw(ToneUserToRaw(user)); }
+static bit ApplyMid(unsigned char user)     { return Tda7419_SetMidRaw(ToneUserToRaw(user)); }
+static bit ApplyTreble(unsigned char user)  { return Tda7419_SetTrebleRaw(ToneUserToRaw(user)); }
+
+static bit ApplyAttFrontLeft(unsigned char user)  { return Tda7419_SetAttFrontLeftRaw(VolumeUserToRaw(user)); }
+static bit ApplyAttFrontRight(unsigned char user) { return Tda7419_SetAttFrontRightRaw(VolumeUserToRaw(user)); }
+static bit ApplyAttRearLeft(unsigned char user)   { return Tda7419_SetAttRearLeftRaw(VolumeUserToRaw(user)); }
+static bit ApplyAttRearRight(unsigned char user)  { return Tda7419_SetAttRearRightRaw(VolumeUserToRaw(user)); }
+static bit ApplyMixingLevel(unsigned char user)   { return Tda7419_SetMixingLevelRaw(VolumeUserToRaw(user)); }
+static bit ApplySubLevel(unsigned char user)      { return Tda7419_SetAttSubRaw(VolumeUserToRaw(user)); }
+
+static bit ApplyEffectGain(unsigned char user)    { return Tda7419_SetEffectGainRaw(EffectGainUserToRaw(user)); }
+
 typedef struct
 {
     char *label;                      /* includes trailing ": " */
@@ -413,9 +487,9 @@ typedef struct
 } MenuItemDef;
 
 static const MenuItemDef menuItems[MENU_COUNT] = {
-    /*  0 */ { "Bass: ",        0,  31,  16, Tda7419_SetBassRaw,             ShowToneDb },
-    /*  1 */ { "Mid: ",         0,  31,  16, Tda7419_SetMidRaw,              ShowToneDb },
-    /*  2 */ { "Treble: ",      0,  31,  16, Tda7419_SetTrebleRaw,           ShowToneDb },
+    /*  0 */ { "Bass: ",        TONE_USER_MIN, TONE_USER_MAX, TONE_USER_DEFAULT, ApplyBass,   ShowToneDb },
+    /*  1 */ { "Mid: ",         TONE_USER_MIN, TONE_USER_MAX, TONE_USER_DEFAULT, ApplyMid,    ShowToneDb },
+    /*  2 */ { "Treble: ",      TONE_USER_MIN, TONE_USER_MAX, TONE_USER_DEFAULT, ApplyTreble, ShowToneDb },
     /*  3 */ { "Loudness: ",    0,  15,   0, Tda7419_SetLoudnessRaw,         ShowLoudnessDb },
     /*  4 */ { "Mute: ",        0,   1,   0, Tda7419_SetMute,                ShowOnOff },
     /*  5 */ { "InGain: ",      0,  15,   0, Tda7419_SetMainInputGainRaw,    ShowPositiveGain },
@@ -446,18 +520,18 @@ static const MenuItemDef menuItems[MENU_COUNT] = {
     /* 30 */ { "MixRF: ",       0,   1,   0, Tda7419_SetMixRightFront,       ShowOnOff },
     /* 31 */ { "MixEn: ",       0,   1,   0, Tda7419_SetMixingEnable,        ShowOnOff },
     /* 32 */ { "SubEn: ",       0,   1,   0, Tda7419_SetSubwooferEnable,     ShowOnOff },
-    /* 33 */ { "FxGain: ",      0,  15,  10, Tda7419_SetEffectGainRaw,       ShowEffectGain },
-    /* 34 */ { "AttFL: ",       0, 127,   0, Tda7419_SetAttFrontLeftRaw,     ShowLevelDb },
+    /* 33 */ { "FxGain: ",      EFFECT_USER_MIN, EFFECT_USER_MAX, EFFECT_USER_DEFAULT, ApplyEffectGain,   ShowEffectGain },
+    /* 34 */ { "AttFL: ",       VOLUME_MIN, VOLUME_MAX, VOLUME_DEFAULT, ApplyAttFrontLeft,  ShowLevelDb },
     /* 35 */ { "AttFLStep: ",   0,   1,   1, Tda7419_SetAttFrontLeftSoftStep,  ShowOnOff },
-    /* 36 */ { "AttFR: ",       0, 127,   0, Tda7419_SetAttFrontRightRaw,    ShowLevelDb },
+    /* 36 */ { "AttFR: ",       VOLUME_MIN, VOLUME_MAX, VOLUME_DEFAULT, ApplyAttFrontRight, ShowLevelDb },
     /* 37 */ { "AttFRStep: ",   0,   1,   1, Tda7419_SetAttFrontRightSoftStep, ShowOnOff },
-    /* 38 */ { "AttLR: ",       0, 127,   0, Tda7419_SetAttRearLeftRaw,      ShowLevelDb },
+    /* 38 */ { "AttLR: ",       VOLUME_MIN, VOLUME_MAX, VOLUME_DEFAULT, ApplyAttRearLeft,   ShowLevelDb },
     /* 39 */ { "AttLRStep: ",   0,   1,   1, Tda7419_SetAttRearLeftSoftStep,   ShowOnOff },
-    /* 40 */ { "AttRR: ",       0, 127,   0, Tda7419_SetAttRearRightRaw,     ShowLevelDb },
+    /* 40 */ { "AttRR: ",       VOLUME_MIN, VOLUME_MAX, VOLUME_DEFAULT, ApplyAttRearRight,  ShowLevelDb },
     /* 41 */ { "AttRRStep: ",   0,   1,   1, Tda7419_SetAttRearRightSoftStep,  ShowOnOff },
-    /* 42 */ { "MixLvl: ",      0, 127,   0, Tda7419_SetMixingLevelRaw,      ShowLevelDb },
+    /* 42 */ { "MixLvl: ",      VOLUME_MIN, VOLUME_MAX, VOLUME_DEFAULT, ApplyMixingLevel,   ShowLevelDb },
     /* 43 */ { "MixLvlStep: ",  0,   1,   1, Tda7419_SetMixingLevelSoftStep,   ShowOnOff },
-    /* 44 */ { "SubLvl: ",      0, 127,   0, Tda7419_SetAttSubRaw,           ShowLevelDb },
+    /* 44 */ { "SubLvl: ",      VOLUME_MIN, VOLUME_MAX, VOLUME_DEFAULT, ApplySubLevel,      ShowLevelDb },
     /* 45 */ { "SubLvlStep: ",  0,   1,   1, Tda7419_SetAttSubSoftStep,        ShowOnOff },
     /* 46 */ { "SA Q: ",        0,   1,   0, Tda7419_SetSaQ,                 ShowSaQ },
     /* 47 */ { "SAResetMd: ",   0,   1,   0, Tda7419_SetSaResetMode,         ShowSaResetMode },
@@ -511,12 +585,17 @@ static void AdjustMenuSetting(int delta)
 
 /* ---- Persisted settings (Data Flash via Eeprom_ReadBlock/WriteBlock) ----
    Flash reads as 0xFF when never written, so a magic byte distinguishes
-   "real saved settings" from a first-ever boot / erased part. Bumped from
-   the old 7-byte layout's 0xA5 to 0xA6 because the layout grew to cover
-   every menu item below - an old 7-byte save must NOT be misread as the
-   new format. */
+   "real saved settings" from a first-ever boot / erased part. Bumped
+   0xA5 (old 7-byte layout) -> 0xA6 (55-item layout) -> 0xA7 here because
+   Bass/Mid/Treble and the six VOLUME-format level controls changed what
+   their stored byte *means*, not just the layout size: they used to
+   store the TDA7419's raw sign+magnitude code, now they store the
+   monotonic user scale ToneUserToRaw()/VolumeUserToRaw() expect (see
+   those functions' comments) - a 0xA6 save's raw-code bytes would
+   silently be reinterpreted as wrong, different dB values under the new
+   scheme instead of being rejected, so the magic must change too. */
 #define SETTINGS_ADDR    0
-#define SETTINGS_MAGIC   0xA6
+#define SETTINGS_MAGIC   0xA7
 #define SETTINGS_LEN     (1 + 1 + 1 + MENU_COUNT)   /* magic, sourceIndex, volume, settingValue[] */
 
 static void LoadSettings(void)
@@ -660,6 +739,7 @@ void main(void)
     bit encBtnDown;
     bit encBtnWasDown = 0;
     unsigned int encBtnHoldTicks = 0;
+    unsigned int menuTimeoutTicks = 0;
     unsigned int btnUpHoldTicks = 0;
     unsigned int btnDownHoldTicks = 0;
     unsigned char btnUpRepeatTicks = 0;
@@ -676,7 +756,7 @@ void main(void)
     Tda7419_SetMute(settingValue[MENU_IDX_MUTE]);   /* apply the persisted Mute setting now that everything else is configured */
     ShowHeader();
     ShowMusicScreen();
-    ShowLastEvent();
+    /* ShowLastEvent(); */
 
     while (1)
     {
@@ -691,8 +771,7 @@ void main(void)
             currentScreen = SCREEN_MUSIC;
             volumeDisplayActive = 0;
             ShowMusicScreen();
-            lastEvent = 'C';
-            ShowLastEvent();
+            /* lastEvent = 'C'; ShowLastEvent(); */
             MarkSettingsDirty();
         }
 
@@ -702,20 +781,17 @@ void main(void)
             if (encoderDelta != 0)
             {
                 AdjustVolume(encoderDelta);
-                lastEvent = 'R';
-                ShowLastEvent();
+                /* lastEvent = 'R'; ShowLastEvent(); */
             }
             if (ButtonRepeatPulse(BUTTON_IDX_UP, &btnUpHoldTicks, &btnUpRepeatTicks))
             {
                 AdjustVolume(1);
-                lastEvent = 'U';
-                ShowLastEvent();
+                /* lastEvent = 'U'; ShowLastEvent(); */
             }
             if (ButtonRepeatPulse(BUTTON_IDX_DOWN, &btnDownHoldTicks, &btnDownRepeatTicks))
             {
                 AdjustVolume(-1);
-                lastEvent = 'D';
-                ShowLastEvent();
+                /* lastEvent = 'D'; ShowLastEvent(); */
             }
         }
         else /* SCREEN_MENU */
@@ -723,20 +799,20 @@ void main(void)
             if (encoderDelta != 0)
             {
                 AdjustMenuSetting(encoderDelta);
-                lastEvent = 'R';
-                ShowLastEvent();
+                /* lastEvent = 'R'; ShowLastEvent(); */
+                menuTimeoutTicks = 0;
             }
             if (ButtonRepeatPulse(BUTTON_IDX_UP, &btnUpHoldTicks, &btnUpRepeatTicks))
             {
                 AdjustMenuSetting(1);
-                lastEvent = 'U';
-                ShowLastEvent();
+                /* lastEvent = 'U'; ShowLastEvent(); */
+                menuTimeoutTicks = 0;
             }
             if (ButtonRepeatPulse(BUTTON_IDX_DOWN, &btnDownHoldTicks, &btnDownRepeatTicks))
             {
                 AdjustMenuSetting(-1);
-                lastEvent = 'D';
-                ShowLastEvent();
+                /* lastEvent = 'D'; ShowLastEvent(); */
+                menuTimeoutTicks = 0;
             }
         }
 
@@ -756,7 +832,7 @@ void main(void)
         {
             if (encBtnHoldTicks >= LONG_PRESS_TICKS)
             {
-                lastEvent = 'L';
+                /* lastEvent = 'L'; */
 
                 if (currentScreen == SCREEN_MENU)
                 {
@@ -767,7 +843,7 @@ void main(void)
             }
             else
             {
-                lastEvent = 'S';
+                /* lastEvent = 'S'; */
 
                 if (currentScreen == SCREEN_MUSIC)
                 {
@@ -780,9 +856,11 @@ void main(void)
                     menuIndex = (unsigned char)((menuIndex + 1) % MENU_COUNT);
                     ShowMenuSetting();
                 }
+
+                menuTimeoutTicks = 0;
             }
 
-            ShowLastEvent();
+            /* ShowLastEvent(); */
             encBtnHoldTicks = 0;
         }
 
@@ -798,6 +876,18 @@ void main(void)
                 {
                     ShowMusicScreen();
                 }
+            }
+        }
+
+        if (currentScreen == SCREEN_MENU)
+        {
+            menuTimeoutTicks++;
+            if (menuTimeoutTicks >= MENU_TIMEOUT_TICKS)
+            {
+                currentScreen = SCREEN_MUSIC;
+                volumeDisplayActive = 0;
+                ShowMusicScreen();
+                /* lastEvent = 'T'; ShowLastEvent(); */
             }
         }
 
