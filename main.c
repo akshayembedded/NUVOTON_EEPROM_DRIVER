@@ -9,8 +9,11 @@
       BTN_UP/BTN_DOWN adjust Volume directly. BTN_SCR changes Source (and
       switches to this screen so the new source is visible). A short
       ENC_SW press enters the Menu screen.
-    Menu screen - shows one of Bass/Mid/Treble/Loudness. Encoder rotation
-      and BTN_UP/BTN_DOWN adjust whichever is focused. A short ENC_SW
+    Menu screen - a long list covering every TDA7419 setting documented in
+      datasheet/TDA7419_complete_configurations.md (tone controls, filter
+      shaping, routing, mixing, spectrum analyzer, even the factory test
+      mode) - see the menuItems[] table below. Encoder rotation and
+      BTN_UP/BTN_DOWN adjust whichever item is focused. A short ENC_SW
       press moves to the next one; a long ENC_SW press exits back to the
       Music screen.
 ----------------------------------------------------------------------------*/
@@ -60,25 +63,14 @@ static unsigned char VolumeUserToRaw(unsigned char userVol)
     return (unsigned char)(96 - userVol);        /* 0..79  -> code 96..17 (MUTE..-1dB)    */
 }
 
-#define TONE_MIN        0
-#define TONE_MAX        31
-#define TONE_DEFAULT    16
-
-#define LOUDNESS_MIN       0
-#define LOUDNESS_MAX       15
-#define LOUDNESS_DEFAULT   0
-
-static unsigned char volume   = VOLUME_DEFAULT;
-static unsigned char bass     = TONE_DEFAULT;
-static unsigned char mid      = TONE_DEFAULT;
-static unsigned char treble   = TONE_DEFAULT;
-static unsigned char loudness = LOUDNESS_DEFAULT;
+static unsigned char volume = VOLUME_DEFAULT;
 
 /* ---- Screens ------------------------------------------------------------
-   SCREEN_MUSIC is home (Volume + Source); SCREEN_MENU is the Bass/Mid/
-   Treble/Loudness list. Source lives only on the Music screen (BTN_SCR-
-   only, never part of the Menu); Volume lives only on the Music screen
-   too (rotation/BTN_UP/BTN_DOWN adjust it directly, no menu entry). */
+   SCREEN_MUSIC is home (Volume + Source); SCREEN_MENU is the full
+   TDA7419 configuration list (menuItems[] below). Source lives only on
+   the Music screen (BTN_SCR-only, never part of the Menu); Volume lives
+   only on the Music screen too (rotation/BTN_UP/BTN_DOWN adjust it
+   directly, no menu entry). */
 #define SCREEN_MUSIC   0
 #define SCREEN_MENU    1
 
@@ -91,37 +83,24 @@ static unsigned char currentScreen = SCREEN_MUSIC;
 static bit volumeDisplayActive = 0;
 static unsigned int volumeDisplayTicks = 0;
 
-#define MENU_BASS       0
-#define MENU_MID        1
-#define MENU_TREBLE     2
-#define MENU_LOUDNESS   3
-#define MENU_COUNT      4
-
-static unsigned char menuIndex = MENU_BASS;
-
 /* ENC_SW hold threshold that separates a short press (next setting /
    enter menu) from a long press (exit menu). ~800ms at the ~2ms/tick
    pace Lcd_DelayMs(2) gives the main loop. Classified at release, not
    at the moment the threshold is crossed, so nothing fires twice. */
 #define LONG_PRESS_TICKS   400
 
-/* ---- Persisted settings (Data Flash via Eeprom_ReadBlock/WriteBlock) ----
-   Flash reads as 0xFF when never written, so a magic byte distinguishes
-   "real saved settings" from a first-ever boot / erased part. */
-#define SETTINGS_ADDR    0
-#define SETTINGS_MAGIC   0xA5
-#define SETTINGS_LEN     7   /* magic, sourceIndex, volume, bass, mid, treble, loudness */
-
-/* Data Flash is erase-page-cycled on every write and has a finite erase-cycle
-   life, so saves are debounced: a change just marks settingsDirty and resets
-   settingsDirtyTicks, and the main loop only calls SaveSettings() once no
-   further change has happened for SAVE_DEBOUNCE_TICKS main-loop ticks
-   (~2ms/tick, see Lcd_DelayMs(2) below) - this avoids a flash write per
-   encoder detent while the user is actively turning the knob. */
-#define SAVE_DEBOUNCE_TICKS   250   /* ~500ms of no further change */
-
-static bit settingsDirty = 0;
-static unsigned int settingsDirtyTicks = 0;
+/* BTN_UP/BTN_DOWN hold-to-repeat: holding either one for
+   BUTTON_HOLD_THRESHOLD_TICKS starts auto-repeating the adjustment for as
+   long as it stays held, instead of requiring a tap per step. The repeat
+   rate ramps from slow to fast the longer it's held (like scrolling a
+   long list by holding a key rather than tapping it repeatedly). Ticks
+   are the same ~2ms main-loop unit as LONG_PRESS_TICKS above. */
+#define BUTTON_HOLD_THRESHOLD_TICKS       1000   /* ~2.0s before auto-repeat starts */
+#define BUTTON_REPEAT_TICKS_SLOW            75   /* ~150ms/step - first ~1s of repeating */
+#define BUTTON_REPEAT_TICKS_MEDIUM          35   /* ~70ms/step - next ~2s */
+#define BUTTON_REPEAT_TICKS_FAST            12   /* ~24ms/step - after that */
+#define BUTTON_REPEAT_RAMP_MEDIUM_TICKS   (BUTTON_HOLD_THRESHOLD_TICKS + 500)    /* ~1s into repeating */
+#define BUTTON_REPEAT_RAMP_FAST_TICKS     (BUTTON_HOLD_THRESHOLD_TICKS + 1500)   /* ~3s into repeating */
 
 /* ---- TEMPORARY DEBUG: shows the last input event the firmware actually
    detected, in the top-right corner of the header row (row 0, col 15) -
@@ -136,59 +115,6 @@ static void ShowLastEvent(void)
 {
     Lcd_Gotoxy(15, 0);
     Lcd_PutChar(lastEvent);
-}
-
-static void LoadSettings(void)
-{
-    unsigned char buf[SETTINGS_LEN];
-
-    Eeprom_ReadBlock(SETTINGS_ADDR, buf, SETTINGS_LEN);
-
-    if (buf[0] == SETTINGS_MAGIC && buf[1] < SOURCE_COUNT &&
-        buf[2] <= VOLUME_MAX && buf[3] <= TONE_MAX && buf[4] <= TONE_MAX && buf[5] <= TONE_MAX &&
-        buf[6] <= LOUDNESS_MAX)
-    {
-        sourceIndex = buf[1];
-        volume      = buf[2];
-        bass        = buf[3];
-        mid         = buf[4];
-        treble      = buf[5];
-        loudness    = buf[6];
-    }
-    else
-    {
-        sourceIndex = 0;
-        volume      = VOLUME_DEFAULT;
-        bass        = TONE_DEFAULT;
-        mid         = TONE_DEFAULT;
-        treble      = TONE_DEFAULT;
-        loudness    = LOUDNESS_DEFAULT;
-    }
-}
-
-static void SaveSettings(void)
-{
-    unsigned char buf[SETTINGS_LEN];
-
-    buf[0] = SETTINGS_MAGIC;
-    buf[1] = sourceIndex;
-    buf[2] = volume;
-    buf[3] = bass;
-    buf[4] = mid;
-    buf[5] = treble;
-    buf[6] = loudness;
-
-    Eeprom_WriteBlock(SETTINGS_ADDR, buf, SETTINGS_LEN);
-}
-
-static void ApplyAllSettings(void)
-{
-    Tda7419_SetInput(sourceCodes[sourceIndex]);
-    Tda7419_SetVolumeRaw(VolumeUserToRaw(volume));
-    Tda7419_SetBassRaw(bass);
-    Tda7419_SetMidRaw(mid);
-    Tda7419_SetTrebleRaw(treble);
-    Tda7419_SetLoudnessRaw(loudness);
 }
 
 /* Row 0 is a static header; row 1 is the only row either screen redraws into. */
@@ -234,6 +160,60 @@ static void Lcd_PutUint(unsigned char val)
     }
 }
 
+/* Prints a signed dB value as decimal ASCII: '+'/'-' sign (no sign shown
+   for exactly 0) followed by the magnitude via Lcd_PutUint(). All fields
+   here fit in a signed char's range (max magnitude 79, for VOLUME). */
+static void Lcd_PutInt(int val)
+{
+    if (val < 0)
+    {
+        Lcd_PutChar('-');
+        val = -val;
+    }
+    else if (val > 0)
+    {
+        Lcd_PutChar('+');
+    }
+    Lcd_PutUint((unsigned char)val);
+}
+
+/* ---- Register code -> actual dB, for display -------------------------
+   Mirrors the code/dB tables cited in Tda7419.H (ST datasheet Tables
+   9, 11-14), confirmed directly against tda7419.pdf and against
+   datasheet/TDA7419_complete_configurations.md. Shown on the LCD instead
+   of the bare internal level so what's on screen always matches what the
+   chip is actually doing to the audio. */
+static int VolumeRawToDb(unsigned char raw)   /* VOLUME-format field, 0-127 - shared by VOLUME, the four speaker attenuators, MIXING_LEVEL and ATT_SUB (all identical format) */
+{
+    if (raw <= 15)
+    {
+        return (int)raw;           /* +0..+15dB */
+    }
+    if (raw == 16)
+    {
+        return 0;                  /* "-0dB", i.e. 0dB */
+    }
+    if (raw <= 95)
+    {
+        return 16 - (int)raw;      /* -1..-79dB */
+    }
+    return 0;                      /* 96-127 = MUTE - caller checks this separately */
+}
+
+static int ToneRawToDb(unsigned char raw)     /* BASS/MIDDLE/TREBLE field, 0-31 */
+{
+    if (raw <= 15)
+    {
+        return -(int)raw;          /* 0..-15dB */
+    }
+    return (int)raw - 16;          /* 0..+15dB */
+}
+
+static int LoudnessRawToDb(unsigned char raw) /* LOUDNESS field, 0-15 */
+{
+    return -(int)raw;
+}
+
 static void ShowMusicScreen(void)
 {
     ClearRow(1);
@@ -241,41 +221,22 @@ static void ShowMusicScreen(void)
 
     if (volumeDisplayActive)
     {
+        unsigned char raw = VolumeUserToRaw(volume);
+
         Lcd_Puts("Vol:");
-        Lcd_PutUint(volume);
+        if (raw >= 96)
+        {
+            Lcd_Puts("MUTE");
+        }
+        else
+        {
+            Lcd_PutInt(VolumeRawToDb(raw));
+            Lcd_Puts("dB");
+        }
     }
     else
     {
         Lcd_Puts(sourceLabels[sourceIndex]);
-    }
-}
-
-static void ShowMenuSetting(void)
-{
-    ClearRow(1);
-    Lcd_Gotoxy(0, 1);
-
-    switch (menuIndex)
-    {
-        case MENU_BASS:
-            Lcd_Puts("Bass: ");
-            Lcd_PutUint(bass);
-            break;
-
-        case MENU_MID:
-            Lcd_Puts("Mid: ");
-            Lcd_PutUint(mid);
-            break;
-
-        case MENU_TREBLE:
-            Lcd_Puts("Treble: ");
-            Lcd_PutUint(treble);
-            break;
-
-        case MENU_LOUDNESS:
-            Lcd_Puts("Loudness: ");
-            Lcd_PutUint(loudness);
-            break;
     }
 }
 
@@ -293,6 +254,17 @@ static unsigned char ClampAdd(unsigned char cur, int delta, unsigned char lo, un
     }
     return (unsigned char)v;
 }
+
+static bit settingsDirty = 0;
+static unsigned int settingsDirtyTicks = 0;
+
+/* Data Flash is erase-page-cycled on every write and has a finite erase-cycle
+   life, so saves are debounced: a change just marks settingsDirty and resets
+   settingsDirtyTicks, and the main loop only calls SaveSettings() once no
+   further change has happened for SAVE_DEBOUNCE_TICKS main-loop ticks
+   (~2ms/tick, see Lcd_DelayMs(2) below) - this avoids a flash write per
+   encoder detent while the user is actively turning the knob. */
+#define SAVE_DEBOUNCE_TICKS   250   /* ~500ms of no further change */
 
 static void MarkSettingsDirty(void)
 {
@@ -318,37 +290,209 @@ static void AdjustVolume(int delta)
     MarkSettingsDirty();
 }
 
+/* ===========================================================================
+   Menu screen - every TDA7419 setting from
+   datasheet/TDA7419_complete_configurations.md, table-driven rather than a
+   giant switch (55 items would make a hand-written switch unreadable and
+   error-prone to keep in sync). Each entry owns one persisted byte in
+   settingValue[], a legal range, a function that pushes it to the chip, and
+   a function that draws its current value on the LCD.
+   =========================================================================== */
+#define MENU_COUNT   55
+
+/* Small fixed label tables for the "selector" fields (frequency/Q/mode
+   choices etc.) - looked up by raw code via ShowFromTable(). */
+static char * const loudFreqLabels[4]     = { "Flat", "400Hz", "800Hz", "2.4kHz" };
+static char * const mutePinLabels[2]      = { "Pin+I2C", "I2COnly" };
+static char * const softMuteTimeLabels[4] = { "0.48ms", "0.96ms", "123ms", "123ms" };
+static char * const softStepTimeLabels[8] = { "0.16ms", "0.32ms", "0.64ms", "1.28ms", "2.56ms", "5.12ms", "10.2ms", "20.5ms" };
+static char * const trebFreqLabels[4]     = { "10.0k", "12.5k", "15.0k", "17.5k" };
+static char * const trebVrefLabels[2]     = { "Ext4V", "Int3V3" };
+static char * const midQLabels[4]         = { "0.50", "0.75", "1.00", "1.25" };
+static char * const bassQLabels[4]        = { "1.00", "1.25", "1.50", "2.00" };
+static char * const src2SelLabels[8]      = { "QD", "SE1", "SE2", "SE3", "SE", "Mute", "Mute", "Mute" };
+static char * const rearSrcLabels[2]      = { "Main", "Second" };
+static char * const subCutoffLabels[4]    = { "Flat", "80Hz", "120Hz", "160Hz" };
+static char * const midFreqLabels[4]      = { "500Hz", "1.0kHz", "1.5kHz", "2.5kHz" };
+static char * const bassFreqLabels[4]     = { "60Hz", "80Hz", "100Hz", "200Hz" };
+static char * const saResetModeLabels[2]  = { "I2C", "Auto" };
+static char * const saSourceLabels[2]     = { "Bass", "InGain" };
+static char * const saClkSrcLabels[2]     = { "Intern", "Extern" };
+static char * const couplingLabels[4]     = { "DC", "AC+Gain", "DC+HPF", "AC+Bass" };
+static char * const saQLabels[2]          = { "3.5", "1.75" };
+static char * const saResetLabels[2]      = { "Held", "Run" };
+
+static void ShowFromTable(unsigned char val, char * const *table)
+{
+    Lcd_Puts(table[val]);
+}
+
+static void ShowOnOff(unsigned char val)      { Lcd_Puts(val ? "On" : "Off"); }
+static void ShowToneDb(unsigned char val)     { Lcd_PutInt(ToneRawToDb(val)); Lcd_Puts("dB"); }
+static void ShowLoudnessDb(unsigned char val) { Lcd_PutInt(LoudnessRawToDb(val)); Lcd_Puts("dB"); }
+
+static void ShowLevelDb(unsigned char val)    /* VOLUME-format fields: dB, or MUTE for codes 96-127 */
+{
+    if (val >= 96)
+    {
+        Lcd_Puts("MUTE");
+    }
+    else
+    {
+        Lcd_PutInt(VolumeRawToDb(val));
+        Lcd_Puts("dB");
+    }
+}
+
+static void ShowPositiveGain(unsigned char val)  /* 0-15 -> 0..+15dB, boost-only fields (input gains) */
+{
+    Lcd_PutChar('+');
+    Lcd_PutUint(val);
+    Lcd_Puts("dB");
+}
+
+static void ShowEffectGain(unsigned char val)   /* MIXING_GAIN's Gain/HPF field: 0-9 -> 4..22dB in 2dB steps, 10-15 -> 0dB */
+{
+    int db = (val <= 9) ? (int)(4 + 2 * val) : 0;
+    Lcd_PutInt(db);
+    Lcd_Puts("dB");
+}
+
+static void ShowPlainNumber(unsigned char val) { Lcd_PutUint(val); }
+
+static void ShowLoudFreq(unsigned char v)     { ShowFromTable(v, loudFreqLabels); }
+static void ShowMutePin(unsigned char v)      { ShowFromTable(v, mutePinLabels); }
+static void ShowSoftMuteTime(unsigned char v) { ShowFromTable(v, softMuteTimeLabels); }
+static void ShowSoftStepTime(unsigned char v) { ShowFromTable(v, softStepTimeLabels); }
+static void ShowTrebFreq(unsigned char v)     { ShowFromTable(v, trebFreqLabels); }
+static void ShowTrebVref(unsigned char v)     { ShowFromTable(v, trebVrefLabels); }
+static void ShowMidQ(unsigned char v)         { ShowFromTable(v, midQLabels); }
+static void ShowBassQ(unsigned char v)        { ShowFromTable(v, bassQLabels); }
+static void ShowSrc2Sel(unsigned char v)      { ShowFromTable(v, src2SelLabels); }
+static void ShowRearSrc(unsigned char v)      { ShowFromTable(v, rearSrcLabels); }
+static void ShowSubCutoff(unsigned char v)    { ShowFromTable(v, subCutoffLabels); }
+static void ShowMidFreq(unsigned char v)      { ShowFromTable(v, midFreqLabels); }
+static void ShowBassFreq(unsigned char v)     { ShowFromTable(v, bassFreqLabels); }
+static void ShowSaResetMode(unsigned char v)  { ShowFromTable(v, saResetModeLabels); }
+static void ShowSaSource(unsigned char v)     { ShowFromTable(v, saSourceLabels); }
+static void ShowSaClkSrc(unsigned char v)     { ShowFromTable(v, saClkSrcLabels); }
+static void ShowCoupling(unsigned char v)     { ShowFromTable(v, couplingLabels); }
+static void ShowSaQ(unsigned char v)          { ShowFromTable(v, saQLabels); }
+static void ShowSaReset(unsigned char v)      { ShowFromTable(v, saResetLabels); }
+
+/* Current value of every menu item, indexed the same as menuItems[] below -
+   this is what's persisted to EEPROM and pushed to the chip. */
+static unsigned char settingValue[MENU_COUNT];
+
+/* TESTING (0x11) needs both its own value and the OTHER test field's
+   current value on every write (Tda7419_SetTestMode() takes both at once -
+   see Tda7419.h), so its two menu items can't call the driver setter
+   directly the way every other item does. */
+#define MENU_IDX_MUTE          4
+#define MENU_IDX_TEST_ENABLE   53
+#define MENU_IDX_TEST_MUX      54
+
+static bit ApplyTestEnable(unsigned char on)
+{
+    return Tda7419_SetTestMode(on, settingValue[MENU_IDX_TEST_MUX]);
+}
+
+static bit ApplyTestMux(unsigned char mux)
+{
+    return Tda7419_SetTestMode(settingValue[MENU_IDX_TEST_ENABLE], mux);
+}
+
+typedef struct
+{
+    char *label;                      /* includes trailing ": " */
+    unsigned char minVal;
+    unsigned char maxVal;
+    unsigned char defaultVal;
+    bit (*apply)(unsigned char);      /* pushes value to the TDA7419; returns I2C ok/fail */
+    void (*show)(unsigned char val);  /* draws the value part at the current cursor position */
+} MenuItemDef;
+
+static const MenuItemDef menuItems[MENU_COUNT] = {
+    /*  0 */ { "Bass: ",        0,  31,  16, Tda7419_SetBassRaw,             ShowToneDb },
+    /*  1 */ { "Mid: ",         0,  31,  16, Tda7419_SetMidRaw,              ShowToneDb },
+    /*  2 */ { "Treble: ",      0,  31,  16, Tda7419_SetTrebleRaw,           ShowToneDb },
+    /*  3 */ { "Loudness: ",    0,  15,   0, Tda7419_SetLoudnessRaw,         ShowLoudnessDb },
+    /*  4 */ { "Mute: ",        0,   1,   0, Tda7419_SetMute,                ShowOnOff },
+    /*  5 */ { "InGain: ",      0,  15,   0, Tda7419_SetMainInputGainRaw,    ShowPositiveGain },
+    /*  6 */ { "AutoZero: ",    0,   1,   1, Tda7419_SetAutoZero,            ShowOnOff },
+    /*  7 */ { "LoudFreq: ",    0,   3,   0, Tda7419_SetLoudnessCenterFreq,  ShowLoudFreq },
+    /*  8 */ { "LoudBoost: ",   0,   1,   1, Tda7419_SetLoudnessHighBoost,   ShowOnOff },
+    /*  9 */ { "LoudStep: ",    0,   1,   1, Tda7419_SetLoudnessSoftStep,    ShowOnOff },
+    /* 10 */ { "MutePin: ",     0,   1,   0, Tda7419_SetMutePinInfluence,    ShowMutePin },
+    /* 11 */ { "SMuteTime: ",   0,   3,   0, Tda7419_SetSoftMuteTime,        ShowSoftMuteTime },
+    /* 12 */ { "SStepTime: ",   0,   7,   3, Tda7419_SetSoftStepTime,        ShowSoftStepTime },
+    /* 13 */ { "ClkFast: ",     0,   1,   1, Tda7419_SetClockFastMode,       ShowOnOff },
+    /* 14 */ { "VolStep: ",     0,   1,   1, Tda7419_SetVolumeSoftStep,      ShowOnOff },
+    /* 15 */ { "TrebFreq: ",    0,   3,   0, Tda7419_SetTrebleCenterFreq,    ShowTrebFreq },
+    /* 16 */ { "TrebVref: ",    0,   1,   0, Tda7419_SetTrebleVref,          ShowTrebVref },
+    /* 17 */ { "MidQ: ",        0,   3,   2, Tda7419_SetMiddleQ,             ShowMidQ },
+    /* 18 */ { "MidStep: ",     0,   1,   1, Tda7419_SetMiddleSoftStep,      ShowOnOff },
+    /* 19 */ { "BassQ: ",       0,   3,   2, Tda7419_SetBassQ,               ShowBassQ },
+    /* 20 */ { "BassStep: ",    0,   1,   1, Tda7419_SetBassSoftStep,        ShowOnOff },
+    /* 21 */ { "Src2Sel: ",     0,   7,   5, Tda7419_SetSecondSourceSelect,  ShowSrc2Sel },
+    /* 22 */ { "Src2Gain: ",    0,  15,   0, Tda7419_SetSecondSourceGainRaw, ShowPositiveGain },
+    /* 23 */ { "RearSrc: ",     0,   1,   0, Tda7419_SetRearSource,          ShowRearSrc },
+    /* 24 */ { "SubCutoff: ",   0,   3,   0, Tda7419_SetSubwooferCutoff,     ShowSubCutoff },
+    /* 25 */ { "MidFreq: ",     0,   3,   0, Tda7419_SetMiddleCenterFreq,    ShowMidFreq },
+    /* 26 */ { "BassFreq: ",    0,   3,   0, Tda7419_SetBassCenterFreq,      ShowBassFreq },
+    /* 27 */ { "BassDC: ",      0,   1,   0, Tda7419_SetBassDcMode,          ShowOnOff },
+    /* 28 */ { "Smooth: ",      0,   1,   1, Tda7419_SetSmoothingFilter,     ShowOnOff },
+    /* 29 */ { "MixLF: ",       0,   1,   0, Tda7419_SetMixLeftFront,        ShowOnOff },
+    /* 30 */ { "MixRF: ",       0,   1,   0, Tda7419_SetMixRightFront,       ShowOnOff },
+    /* 31 */ { "MixEn: ",       0,   1,   0, Tda7419_SetMixingEnable,        ShowOnOff },
+    /* 32 */ { "SubEn: ",       0,   1,   0, Tda7419_SetSubwooferEnable,     ShowOnOff },
+    /* 33 */ { "FxGain: ",      0,  15,  10, Tda7419_SetEffectGainRaw,       ShowEffectGain },
+    /* 34 */ { "AttFL: ",       0, 127,   0, Tda7419_SetAttFrontLeftRaw,     ShowLevelDb },
+    /* 35 */ { "AttFLStep: ",   0,   1,   1, Tda7419_SetAttFrontLeftSoftStep,  ShowOnOff },
+    /* 36 */ { "AttFR: ",       0, 127,   0, Tda7419_SetAttFrontRightRaw,    ShowLevelDb },
+    /* 37 */ { "AttFRStep: ",   0,   1,   1, Tda7419_SetAttFrontRightSoftStep, ShowOnOff },
+    /* 38 */ { "AttLR: ",       0, 127,   0, Tda7419_SetAttRearLeftRaw,      ShowLevelDb },
+    /* 39 */ { "AttLRStep: ",   0,   1,   1, Tda7419_SetAttRearLeftSoftStep,   ShowOnOff },
+    /* 40 */ { "AttRR: ",       0, 127,   0, Tda7419_SetAttRearRightRaw,     ShowLevelDb },
+    /* 41 */ { "AttRRStep: ",   0,   1,   1, Tda7419_SetAttRearRightSoftStep,  ShowOnOff },
+    /* 42 */ { "MixLvl: ",      0, 127,   0, Tda7419_SetMixingLevelRaw,      ShowLevelDb },
+    /* 43 */ { "MixLvlStep: ",  0,   1,   1, Tda7419_SetMixingLevelSoftStep,   ShowOnOff },
+    /* 44 */ { "SubLvl: ",      0, 127,   0, Tda7419_SetAttSubRaw,           ShowLevelDb },
+    /* 45 */ { "SubLvlStep: ",  0,   1,   1, Tda7419_SetAttSubSoftStep,        ShowOnOff },
+    /* 46 */ { "SA Q: ",        0,   1,   0, Tda7419_SetSaQ,                 ShowSaQ },
+    /* 47 */ { "SAResetMd: ",   0,   1,   0, Tda7419_SetSaResetMode,         ShowSaResetMode },
+    /* 48 */ { "SASource: ",    0,   1,   0, Tda7419_SetSaSource,            ShowSaSource },
+    /* 49 */ { "SARun: ",       0,   1,   0, Tda7419_SetSaRun,               ShowOnOff },
+    /* 50 */ { "SAReset: ",     0,   1,   0, Tda7419_SetSaResetOff,          ShowSaReset },
+    /* 51 */ { "SAClkSrc: ",    0,   1,   0, Tda7419_SetSaClockSource,       ShowSaClkSrc },
+    /* 52 */ { "Coupling: ",    0,   3,   0, Tda7419_SetCouplingMode,        ShowCoupling },
+    /* 53 */ { "TestEn: ",      0,   1,   0, ApplyTestEnable,                ShowOnOff },
+    /* 54 */ { "TestMux: ",     0,  31,   0, ApplyTestMux,                   ShowPlainNumber }
+};
+
+static unsigned char menuIndex = 0;   /* index into menuItems[]/settingValue[] - 0 = Bass */
+
+static void ShowMenuSetting(void)
+{
+    ClearRow(1);
+    Lcd_Gotoxy(0, 1);
+    Lcd_Puts(menuItems[menuIndex].label);
+    menuItems[menuIndex].show(settingValue[menuIndex]);
+}
+
 static void AdjustMenuSetting(int delta)
 {
-    bit ok = 1;
+    unsigned char newVal;
+    bit ok;
 
     if (delta == 0)
     {
         return;
     }
 
-    switch (menuIndex)
-    {
-        case MENU_BASS:
-            bass = ClampAdd(bass, delta, TONE_MIN, TONE_MAX);
-            ok = Tda7419_SetBassRaw(bass);
-            break;
-
-        case MENU_MID:
-            mid = ClampAdd(mid, delta, TONE_MIN, TONE_MAX);
-            ok = Tda7419_SetMidRaw(mid);
-            break;
-
-        case MENU_TREBLE:
-            treble = ClampAdd(treble, delta, TONE_MIN, TONE_MAX);
-            ok = Tda7419_SetTrebleRaw(treble);
-            break;
-
-        case MENU_LOUDNESS:
-            loudness = ClampAdd(loudness, delta, LOUDNESS_MIN, LOUDNESS_MAX);
-            ok = Tda7419_SetLoudnessRaw(loudness);
-            break;
-    }
+    newVal = ClampAdd(settingValue[menuIndex], delta, menuItems[menuIndex].minVal, menuItems[menuIndex].maxVal);
+    settingValue[menuIndex] = newVal;
+    ok = menuItems[menuIndex].apply(newVal);
 
     ShowMenuSetting();
 
@@ -365,12 +509,161 @@ static void AdjustMenuSetting(int delta)
     MarkSettingsDirty();
 }
 
+/* ---- Persisted settings (Data Flash via Eeprom_ReadBlock/WriteBlock) ----
+   Flash reads as 0xFF when never written, so a magic byte distinguishes
+   "real saved settings" from a first-ever boot / erased part. Bumped from
+   the old 7-byte layout's 0xA5 to 0xA6 because the layout grew to cover
+   every menu item below - an old 7-byte save must NOT be misread as the
+   new format. */
+#define SETTINGS_ADDR    0
+#define SETTINGS_MAGIC   0xA6
+#define SETTINGS_LEN     (1 + 1 + 1 + MENU_COUNT)   /* magic, sourceIndex, volume, settingValue[] */
+
+static void LoadSettings(void)
+{
+    unsigned char buf[SETTINGS_LEN];
+    unsigned char i;
+    bit valid;
+
+    Eeprom_ReadBlock(SETTINGS_ADDR, buf, SETTINGS_LEN);
+
+    valid = (bit)(buf[0] == SETTINGS_MAGIC && buf[1] < SOURCE_COUNT && buf[2] <= VOLUME_MAX);
+
+    if (valid)
+    {
+        for (i = 0; i < MENU_COUNT; i++)
+        {
+            if (buf[3 + i] > menuItems[i].maxVal)
+            {
+                valid = 0;
+                break;
+            }
+        }
+    }
+
+    if (valid)
+    {
+        sourceIndex = buf[1];
+        volume      = buf[2];
+
+        for (i = 0; i < MENU_COUNT; i++)
+        {
+            settingValue[i] = buf[3 + i];
+        }
+    }
+    else
+    {
+        sourceIndex = 0;
+        volume      = VOLUME_DEFAULT;
+
+        for (i = 0; i < MENU_COUNT; i++)
+        {
+            settingValue[i] = menuItems[i].defaultVal;
+        }
+    }
+}
+
+static void SaveSettings(void)
+{
+    unsigned char buf[SETTINGS_LEN];
+    unsigned char i;
+
+    buf[0] = SETTINGS_MAGIC;
+    buf[1] = sourceIndex;
+    buf[2] = volume;
+
+    for (i = 0; i < MENU_COUNT; i++)
+    {
+        buf[3 + i] = settingValue[i];
+    }
+
+    Eeprom_WriteBlock(SETTINGS_ADDR, buf, SETTINGS_LEN);
+}
+
+static void ApplyAllSettings(void)
+{
+    unsigned char i;
+
+    Tda7419_SetInput(sourceCodes[sourceIndex]);
+    Tda7419_SetVolumeRaw(VolumeUserToRaw(volume));
+
+    for (i = 0; i < MENU_COUNT; i++)
+    {
+        menuItems[i].apply(settingValue[i]);
+    }
+}
+
+/* True once per tick that button idx should fire an adjustment step:
+   immediately on its press edge (same as a plain tap always did), then -
+   if it's still held down past BUTTON_HOLD_THRESHOLD_TICKS - repeatedly,
+   at a rate that ramps from slow to fast the longer it stays held. Caller
+   owns *holdTicks/*repeatTicks (one persistent pair per button) and must
+   call this once per main-loop tick for that button, release or not, so
+   the hold duration is tracked accurately. */
+static bit ButtonRepeatPulse(unsigned char idx, unsigned int *holdTicks, unsigned char *repeatTicks)
+{
+    if (Button_WasPressed(idx))
+    {
+        *holdTicks = 0;
+        *repeatTicks = 0;
+        return 1;
+    }
+
+    if (!Button_IsDown(idx))
+    {
+        *holdTicks = 0;
+        *repeatTicks = 0;
+        return 0;
+    }
+
+    if (*holdTicks < BUTTON_REPEAT_RAMP_FAST_TICKS)
+    {
+        (*holdTicks)++;
+    }
+
+    if (*holdTicks < BUTTON_HOLD_THRESHOLD_TICKS)
+    {
+        return 0;
+    }
+
+    (*repeatTicks)++;
+
+    {
+        unsigned char interval;
+
+        if (*holdTicks >= BUTTON_REPEAT_RAMP_FAST_TICKS)
+        {
+            interval = BUTTON_REPEAT_TICKS_FAST;
+        }
+        else if (*holdTicks >= BUTTON_REPEAT_RAMP_MEDIUM_TICKS)
+        {
+            interval = BUTTON_REPEAT_TICKS_MEDIUM;
+        }
+        else
+        {
+            interval = BUTTON_REPEAT_TICKS_SLOW;
+        }
+
+        if (*repeatTicks >= interval)
+        {
+            *repeatTicks = 0;
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 void main(void)
 {
     int encoderDelta;
     bit encBtnDown;
     bit encBtnWasDown = 0;
     unsigned int encBtnHoldTicks = 0;
+    unsigned int btnUpHoldTicks = 0;
+    unsigned int btnDownHoldTicks = 0;
+    unsigned char btnUpRepeatTicks = 0;
+    unsigned char btnDownRepeatTicks = 0;
 
     Lcd_Init();
     I2C_Init();
@@ -380,7 +673,7 @@ void main(void)
 
     LoadSettings();
     ApplyAllSettings();
-    Tda7419_SetMute(0);
+    Tda7419_SetMute(settingValue[MENU_IDX_MUTE]);   /* apply the persisted Mute setting now that everything else is configured */
     ShowHeader();
     ShowMusicScreen();
     ShowLastEvent();
@@ -412,13 +705,13 @@ void main(void)
                 lastEvent = 'R';
                 ShowLastEvent();
             }
-            if (Button_WasPressed(BUTTON_IDX_UP))
+            if (ButtonRepeatPulse(BUTTON_IDX_UP, &btnUpHoldTicks, &btnUpRepeatTicks))
             {
                 AdjustVolume(1);
                 lastEvent = 'U';
                 ShowLastEvent();
             }
-            if (Button_WasPressed(BUTTON_IDX_DOWN))
+            if (ButtonRepeatPulse(BUTTON_IDX_DOWN, &btnDownHoldTicks, &btnDownRepeatTicks))
             {
                 AdjustVolume(-1);
                 lastEvent = 'D';
@@ -433,13 +726,13 @@ void main(void)
                 lastEvent = 'R';
                 ShowLastEvent();
             }
-            if (Button_WasPressed(BUTTON_IDX_UP))
+            if (ButtonRepeatPulse(BUTTON_IDX_UP, &btnUpHoldTicks, &btnUpRepeatTicks))
             {
                 AdjustMenuSetting(1);
                 lastEvent = 'U';
                 ShowLastEvent();
             }
-            if (Button_WasPressed(BUTTON_IDX_DOWN))
+            if (ButtonRepeatPulse(BUTTON_IDX_DOWN, &btnDownHoldTicks, &btnDownRepeatTicks))
             {
                 AdjustMenuSetting(-1);
                 lastEvent = 'D';
@@ -479,7 +772,7 @@ void main(void)
                 if (currentScreen == SCREEN_MUSIC)
                 {
                     currentScreen = SCREEN_MENU;
-                    menuIndex = MENU_BASS;
+                    menuIndex = 0;
                     ShowMenuSetting();
                 }
                 else
