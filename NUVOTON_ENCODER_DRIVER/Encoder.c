@@ -75,9 +75,13 @@ void Encoder_Poll(void)
 
 int Encoder_GetDelta(void)
 {
-    int d = encAccum;
-    encAccum = 0;
-    return d;
+    /* encAccum holds raw qtable[] counts (4 per detent on a standard
+       mechanical encoder - see ENCODER_COUNTS_PER_DETENT). Only whole
+       detents are reported; any leftover count stays in encAccum so a
+       detent split across two poll windows isn't lost or double-counted. */
+    int detents = (int)(encAccum / ENCODER_COUNTS_PER_DETENT);
+    encAccum -= detents * ENCODER_COUNTS_PER_DETENT;
+    return detents;
 }
 
 #ifdef ENCODER_HAS_BUTTON

@@ -51,4 +51,12 @@ sbit ENC_SW = P2^1;   /* doubles as the "MENU" button in the UI */
    below is in units of Encoder_Poll() calls, not milliseconds. */
 #define ENCODER_BUTTON_DEBOUNCE_POLLS   4
 
+/* This is a standard mechanical detent encoder: one physical click walks
+   the quadrature state through a full A/B cycle, i.e. 4 counts from
+   qtable[] per detent. Reporting the raw count from Encoder_GetDelta()
+   made one click move volume/tone by 4 instead of 1 - this divides it
+   back down to one step per detent. Change to 2 if a given board's
+   encoder instead lands on a detent every half-cycle. */
+#define ENCODER_COUNTS_PER_DETENT   4
+
 #endif /* __ENCODER_USERCONFIG_H__ */
