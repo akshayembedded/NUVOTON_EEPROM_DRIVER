@@ -48,8 +48,13 @@ void Encoder_Init(void)
 
     /* Timer0, mode 1 (16-bit timer, manually reloaded on each overflow -
        see the ISR below). State above must be initialized before TR0
-       starts the timer, since the ISR touches it on the very first tick. */
-    TMOD = (unsigned char)((TMOD & 0xF0) | 0x01);
+       starts the timer, since the ISR touches it on the very first tick.
+       Clear Timer0's whole nibble (GATE0/C-T0/M1/M0) first, leaving
+       Timer1's untouched, then set mode 1 - split into two statements
+       (instead of one "(TMOD & 0xF0) | 0x01") so each half is a separate
+       step to single-step through/inspect on a debugger. */
+    TMOD &= 0xF0;
+    TMOD |= 0x01;
     TL0 = (unsigned char)(ENCODER_TIMER_RELOAD & 0xFF);
     TH0 = (unsigned char)(ENCODER_TIMER_RELOAD >> 8);
     ET0 = 1;

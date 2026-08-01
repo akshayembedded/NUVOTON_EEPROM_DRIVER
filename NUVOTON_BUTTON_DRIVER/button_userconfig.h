@@ -29,11 +29,23 @@ sbit BTN_SCR  = P1^5;
    MS51's quasi-bidirectional mode instead of input-only, which enables
    an internal pull-up per pin - each button now has its own guaranteed
    path to VCC independent of the external network. Called once from
-   Button_Init(). */
+   Button_Init().
+
+   P2M1/P2M2 alias TMOD/TL0's addresses (0x89/0x8A) on this chip's SFR
+   Page 0 - Nuvoton reuses those two addresses for P2M1/P2M2 on SFR Page 1
+   instead (see the MS51 TRM's "SFR Page Selection", register SFRS at
+   0x91). Without switching to page 1 first, this write doesn't touch
+   Port 2's mode register at all - it silently scrambles Timer0's TMOD/TL0
+   instead (confirmed on hardware: this was corrupting TMOD's C/T0 bit,
+   breaking Timer0 whenever Button_Init() ran after Encoder_Init() set it
+   up). SFRS is TA-protected, hence the TA=0xAA/0x55 sequence before each
+   write to it - see the TRM's documented page-switch demo code. */
 #define BUTTON_CONFIGURE_PINS() \
     do { \
-        P1M1 &= ~0x20; P1M2 &= ~0x20;   /* BTN_SCR  P1.5 -> quasi-bidirectional (internal pull-up) */ \
-        P2M1 &= ~0x24; P2M2 &= ~0x24;   /* BTN_UP P2.5, BTN_DOWN P2.2 -> quasi-bidirectional (internal pull-up) */ \
+        P1M1 &= ~0x20; P1M2 &= ~0x20;        /* BTN_SCR  P1.5 -> quasi-bidirectional (internal pull-up) */ \
+        TA = 0xAA; TA = 0x55; SFRS = 0x01;   /* switch to SFR page 1 for P2M1/P2M2 */ \
+        P2M1 &= ~0x24; P2M2 &= ~0x24;        /* BTN_UP P2.5, BTN_DOWN P2.2 -> quasi-bidirectional (internal pull-up) */ \
+        TA = 0xAA; TA = 0x55; SFRS = 0x00;   /* back to page 0 - TMOD/TCON/IE/etc. need this to resolve normally */ \
     } while (0)
 
 #define BUTTON_COUNT        3     /* must match the number of BTN_x pins below */

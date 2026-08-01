@@ -29,13 +29,27 @@ sbit ENC_SW = P2^1;   /* doubles as the "MENU" button in the UI */
    pressed even though they're on fully independent debounce logic in
    software) - switched to the MS51's quasi-bidirectional mode instead,
    which enables an internal pull-up, so ENC_SW no longer depends on that
-   external network at all. Called once from Encoder_Init(). */
+   external network at all. Called once from Encoder_Init().
+
+   P2M1/P2M2 alias TMOD/TL0's addresses (0x89/0x8A) on SFR Page 0 -
+   Nuvoton puts P2M1/P2M2 on SFR Page 1 instead at those same addresses
+   (MS51 TRM "SFR Page Selection", register SFRS at 0x91). Without
+   switching to page 1 first, this write never reaches Port 2's mode
+   register - it silently corrupts Timer0's TMOD/TL0 instead. This
+   didn't visibly break anything here only because Encoder_Init() sets up
+   Timer0 *after* this macro runs, overwriting the corruption - but it
+   did mean ENC_SW's pin was never actually put into quasi-bidirectional
+   mode, so the BTN_DOWN-coupling fix described above never really took
+   effect either. SFRS is TA-protected, hence TA=0xAA/0x55 before each
+   write - see the TRM's documented page-switch sequence. */
 #ifdef ENCODER_HAS_BUTTON
 #define ENCODER_CONFIGURE_PINS() \
     do { \
-        P3M1 |= 0x01; P3M2 &= ~0x01;    /* ENC_A  P3.0 -> input-only */ \
-        P1M1 |= 0x80; P1M2 &= ~0x80;    /* ENC_B  P1.7 -> input-only */ \
-        P2M1 &= ~0x02; P2M2 &= ~0x02;   /* ENC_SW P2.1 -> quasi-bidirectional (internal pull-up) */ \
+        P3M1 |= 0x01; P3M2 &= ~0x01;         /* ENC_A  P3.0 -> input-only */ \
+        P1M1 |= 0x80; P1M2 &= ~0x80;         /* ENC_B  P1.7 -> input-only */ \
+        TA = 0xAA; TA = 0x55; SFRS = 0x01;   /* switch to SFR page 1 for P2M1/P2M2 */ \
+        P2M1 &= ~0x02; P2M2 &= ~0x02;        /* ENC_SW P2.1 -> quasi-bidirectional (internal pull-up) */ \
+        TA = 0xAA; TA = 0x55; SFRS = 0x00;   /* back to page 0 - TMOD/TCON/etc. need this to resolve normally */ \
     } while (0)
 #else
 #define ENCODER_CONFIGURE_PINS() \
